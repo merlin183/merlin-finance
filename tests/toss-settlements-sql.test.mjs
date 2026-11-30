@@ -4,7 +4,7 @@ import {readFile} from 'node:fs/promises';
 import {createHmac,randomUUID} from 'node:crypto';
 const {PGlite}=await import(process.env.PGLITE_MODULE||'@electric-sql/pglite');
 
-test('Toss settlement storage is admin-scoped, proof-bound, atomic and idempotent without touching bank cash or plans',async()=>{
+test('Toss settlement storage is admin-scoped, proof-bound, atomic and idempotent without touching bank cash or plans',async(t)=>{
  const db=new PGlite(),owner='10000000-0000-4000-8000-000000000001',admin='10000000-0000-4000-8000-000000000002',outsider='10000000-0000-4000-8000-000000000003';
  const business='20000000-0000-4000-8000-000000000001',account='30000000-0000-4000-8000-000000000001',other='30000000-0000-4000-8000-000000000002',key=Buffer.alloc(32,13);
  let actor=admin,run=randomUUID();
@@ -38,6 +38,7 @@ test('Toss settlement storage is admin-scoped, proof-bound, atomic and idempoten
   const originalMigration=await readFile(new URL('../supabase/migrations/20261007055220_clobe_append_import.sql',import.meta.url),'utf8');
   const hmac=originalMigration.match(/create function private\.fd_clobe_import_hmac[\s\S]+?end \$\$;/)?.[0];assert.ok(hmac);await db.exec(hmac);
   await db.exec(await readFile(new URL('../supabase/migrations/20261102003146_toss_settlements.sql',import.meta.url),'utf8'));
+  await db.exec(await readFile(new URL('../supabase/migrations/20261130063020_toss_settlements_batch_save.sql',import.meta.url),'utf8'));
   for(const table of ['fd_toss_merchants','fd_toss_settlements','fd_toss_sync_state']){
    assert.equal(await scalar(`select relrowsecurity from pg_class where oid='private.${table}'::regclass`),true);
    for(const role of ['anon','authenticated'])for(const privilege of ['SELECT','INSERT','UPDATE','DELETE'])assert.equal(await scalar(`select has_table_privilege('${role}','private.${table}','${privilege}')`),false);
@@ -60,8 +61,57 @@ test('Toss settlement storage is admin-scoped, proof-bound, atomic and idempoten
   await save([row({pay_out_amount:900})]);assert.equal((await reader()).settlements.length,1);assert.equal((await reader()).settlements[0].pay_out_amount,900);
   const previous=await reader();await resetCooldown();await call('claim',meta());
   await assert.rejects(()=>save([row()],{merchants:[{...merchant,accountId:other}]}),/SCOPE/);
+  // The set-based implementation must reject malformed rows before publishing
+  // anything, including failures discovered by the later table constraints.
+  const malformed=[];
+  for(const field of Object.keys(row())){
+   const missing=row();delete missing[field];malformed.push([`missing ${field}`,missing]);
+   malformed.push([`null ${field}`,row({[field]:null})]);
+  }
+  malformed.push(['extra key',row({unexpected:'not allowed'})],['non-object',[]],
+   ['numeric string',row({amount:'1000'})],['fraction',row({pay_out_amount:0.5})],
+   ['unsafe integer',row({amount:9007199254740992})],['empty key',row({transaction_key:''})],
+   ['long key',row({payment_key:'x'.repeat(201)})],['invalid date',row({sold_date:'not-a-date'})],
+   ['date outside range',row({paid_out_date:'2027-02-01'})],['invalid uuid',row({account_id:'bad-uuid'})],
+   ['unmapped merchant',row({merchant_id:'unknown-mid'})],['unmapped business',row({business_id:outsider})],
+   ['future sync timestamp',row({synced_at:'2100-01-01T00:00:00Z'})]);
+  for(const [label,badRow] of malformed)await t.test(`batch save rejects ${label} without changing stored data`,async()=>{
+   await assert.rejects(()=>save([row({transaction_key:'valid-first'}),badRow],{merchants:[{...merchant,label:'Rollback label'}]}));
+   assert.deepEqual(await reader(),previous);
+  });
+  for(const patch of [{unexpected:true},{from:null},{to:'2025-01-01'},{merchants:[]},{settlements:{}},
+   {merchants:[merchant,merchant]}, {merchants:[{...merchant,label:''}]},
+   {merchants:[{...merchant,unexpected:true}]}])await t.test(`batch save rejects malformed envelope ${JSON.stringify(patch)}`,async()=>{
+   await assert.rejects(()=>save([row()],patch));assert.deepEqual(await reader(),previous);
+  });
   await call('release',meta());assert.deepEqual(await reader(),previous);
   await asUser(owner);assert.deepEqual(await reader(),previous);
+  await asUser();await resetCooldown();await call('claim',meta());
+  const merchants=Array.from({length:7},(_,i)=>({...merchant,merchantId:`synthetic-mid-${i}`}));
+  const batch=Array.from({length:20000},(_,i)=>row({merchant_id:merchants[i%7].merchantId,transaction_key:String(i).padStart(200,'x')}));
+  assert.ok(Buffer.byteLength(JSON.stringify({...meta(),from:'2026-10-01',to:'2027-01-31',merchants,settlements:batch}))<12582912);
+  const firstStarted=performance.now();assert.equal((await save(batch,{merchants})).saved,20000);
+  const firstMs=performance.now()-firstStarted;
+  await db.exec('reset role');
+  assert.equal(await scalar('select count(*)::integer from private.fd_toss_settlements'),20001);
+  assert.equal(await scalar('select sum(pay_out_amount)::bigint from private.fd_toss_settlements where merchant_id like $1',['synthetic-mid-%']),19400000);
+  await asUser();await resetCooldown();await call('claim',meta());
+  const repeatStarted=performance.now();assert.equal((await save(batch,{merchants})).saved,20000);
+  const repeatMs=performance.now()-repeatStarted;
+  await db.exec('reset role');assert.equal(await scalar('select count(*)::integer from private.fd_toss_settlements'),20001);
+  await asUser();await resetCooldown();await call('claim',meta());
+  await assert.rejects(()=>save([...batch.slice(0,-1),batch[0]],{merchants}),/INVALID_REQUEST/);
+  await assert.rejects(()=>save([...batch,row({merchant_id:merchants[0].merchantId,transaction_key:'over-limit'})],{merchants}),/INVALID_REQUEST/);
+  const replaceStarted=performance.now();assert.equal((await save([batch[0],{...batch[1],pay_out_amount:900}],{merchants})).saved,2);
+  const replaceMs=performance.now()-replaceStarted;
+  await db.exec('reset role');assert.equal(await scalar('select count(*)::integer from private.fd_toss_settlements'),3);
+  t.diagnostic(`20,000 synthetic settlements / 7 merchants / 200-character keys: initial ${firstMs.toFixed(0)}ms, repeat ${repeatMs.toFixed(0)}ms, range replacement ${replaceMs.toFixed(0)}ms`);
+  // Keep this comfortably below the production authenticated statement limit;
+  // CI startup time is excluded, but payload signing, validation and SQL writes
+  // are included. This fails the old repeated full-document scan algorithm.
+  assert.ok(firstMs<8000,`20k initial batch took ${firstMs.toFixed(0)}ms`);
+  assert.ok(repeatMs<8000,`20k repeat batch took ${repeatMs.toFixed(0)}ms`);
+  assert.ok(replaceMs<8000,`range replacement took ${replaceMs.toFixed(0)}ms`);
   await asUser(outsider);await assert.rejects(reader,/ADMIN_REQUIRED/);await assert.rejects(()=>call('claim',meta()),/ADMIN_REQUIRED/);
   await db.exec('reset role');assert.deepEqual(await scalar("select jsonb_build_object('bank',(select jsonb_agg(to_jsonb(t)) from public.fd_transactions t),'accounts',(select jsonb_agg(to_jsonb(a) order by a.id) from public.fd_accounts a),'plans',(select jsonb_agg(to_jsonb(p)) from private.synthetic_plans p))"),original);
  }finally{await db.close();}
