@@ -5,11 +5,15 @@ import {renderToStaticMarkup} from 'react-dom/server';
 import {CashPlanWorksheet} from '../components/finance/cash-plan-worksheet';
 import {buildEditableCashPlan} from '../lib/finance/editable-cash-plan';
 import {buildCashPlanWorksheetModel} from '../lib/finance/cash-plan-worksheet-model';
+import {buildCashCalendarModel} from '../lib/finance/cash-calendar';
+import {buildAccountFunding} from '../lib/finance/account-funding';
 import {buildLatestCashBalances} from '../lib/finance/latest-cash-balances';
 import {cashEstimateSourceKey} from '../lib/finance/cash-estimates';
 import {cashPlanPaymentConfirmationChange} from '../lib/finance/cash-plan-payment-confirmation';
 import {mergeCashPlanCategory} from '../lib/finance/cash-plan-category';
 import {cashPlanActualCategoryConflict} from '../components/finance/cash-plan-actual-category-dialog';
+import {FinancialVisibilityContext} from '../components/finance/financial-visibility';
+import {financialDisplayValue,redactFinancialText} from '../lib/finance/financial-visibility';
 import type {CashPlanEdit} from '../lib/finance/cash-plan-edits';
 import type {BankPlanActual,BankPlanCoverage} from '../lib/finance/clobe-plan-actuals';
 import {emptyDataset,type Dataset,type Transaction} from '../lib/finance/types';
@@ -23,16 +27,17 @@ const dataset=(transactions:Transaction[]=[],extra:Partial<Dataset>={}):Dataset=
  accounts:[{id:'account',business_id:'business',name:'합성 계좌',bank:'합성 은행',masked_number:'0001',opening_balance:2000000,opening_balance_date:'2027-03-31'}],
  categories:[{id:'fees',name:'합성 비용',group_name:'영업지출',is_internal:false,is_operating:true}],transactions,...extra,
 });
-function render(data:Dataset,basis:'estimated'|'registered'='estimated',edits:CashPlanEdit[]=[],options:{saving?:boolean;confirmingKey?:string;range?:typeof range;asOf?:string;onEditActualCategory?:()=>void}={}){
- const {range:selected=range,asOf:now=asOf,...componentOptions}=options;
+function render(data:Dataset,basis:'estimated'|'registered'='estimated',edits:CashPlanEdit[]=[],options:{saving?:boolean;confirmingKey?:string;range?:typeof range;asOf?:string;onEditActualCategory?:()=>void;amountsVisible?:boolean}={}){
+ const {range:selected=range,asOf:now=asOf,amountsVisible,...componentOptions}=options;
  const editable=buildEditableCashPlan(data,selected,now,edits);
  const worksheet=buildCashPlanWorksheetModel({data,editable,basis,range:selected,asOf:now});
- return renderToStaticMarkup(createElement(CashPlanWorksheet,{
+ const worksheetElement=createElement(CashPlanWorksheet,{
   plans:editable.plan.businesses,estimates:new Map(editable.estimates.businesses.map(item=>[item.business.id,item])),
   worksheetBusinesses:new Map(worksheet.businesses.map(item=>[item.businessId,item])),
   latestBalances:new Map(buildLatestCashBalances(data,now).businesses.map(item=>[item.business.id,item])),
   basis,selectedBusiness:'',onOpenDetail:()=>{},onEditBusiness:()=>{},onConfirmPayment:()=>{},...componentOptions,
- }));
+ });
+ return renderToStaticMarkup(amountsVisible===undefined?worksheetElement:createElement(FinancialVisibilityContext.Provider,{value:{amountsVisible,preferenceReady:true,toggleAmountsVisible:()=>{},privateValue:value=>financialDisplayValue(value,amountsVisible),privateText:text=>amountsVisible?text:redactFinancialText(text)}},worksheetElement));
 }
 
 test('간결한 표는 소진·지난 날짜를 보존하고 다른 금액만 취소선과 실제 출금으로 표시한다',()=>{
@@ -252,18 +257,121 @@ test('날짜 미정 계획은 확인된 실제 지급일을 주 날짜로 보여
  assert.match(html,/남은 지출 합계<\/strong><b>140,000/);
 });
 
-test('여러 실제 지급일은 접힌 목록으로 날짜별 금액을 표시하고 월 합계를 늘리지 않는다',()=>{
+test('여러 실제 지급일은 날짜별 행으로 나누고 다른 출금과 날짜순 정렬하며 남은 예정은 한 번만 표시한다',()=>{
  const history=['01','02','03'].flatMap(month=>[transaction(`early-${month}`,`2027-${month}-02`,100000,'합성 서비스'),transaction(`late-${month}`,`2027-${month}-15`,100000,'합성 서비스')]);
- const html=render(dataset([...history,transaction('first','2027-04-02',30000,'합성 서비스'),transaction('same-day','2027-04-02',20000,'합성 서비스'),transaction('second','2027-04-10',40000,'합성 서비스')]));
+ const html=render(dataset([...history,transaction('first','2027-04-02',30000,'합성 서비스'),transaction('same-day','2027-04-02',20000,'합성 서비스'),transaction('second','2027-04-10',40000,'합성 서비스'),transaction('between','2027-04-06',12000,'합성 별도 출금')]));
  const tbody=html.match(/<tbody>([\s\S]*?)<\/tbody>/)![1];
- assert.match(tbody,/<details class="cash-worksheet-payment-dates"><summary>실제 지급 2일<\/summary>/);
- assert.match(tbody,/<time dateTime="2027-04-02">4월 2일<\/time><span class="cash-worksheet-other-payment-dates"> 외 1일<\/span>/i);
- assert.match(tbody,/cash-worksheet-actual-date-badge">실제 출금/);
- assert.match(tbody,/남은 월예산 110,000 <span>· 일자 미정/);
- assert.doesNotMatch(tbody,/<details[^>]*\bopen/);
- assert.match(tbody,/<time dateTime="2027-04-02">4\/2<\/time><span>50,000원<\/span>/i);
- assert.match(tbody,/<time dateTime="2027-04-10">4\/10<\/time><span>40,000원<\/span>/i);
+ const rows=[...tbody.matchAll(/<tr([^>]*)>([\s\S]*?)<\/tr>/g)].map(item=>({attributes:item[1],content:item[2]}));
+ assert.equal(rows.length,4);
+ assert.deepEqual(rows.slice(0,3).map(row=>row.content.match(/<time dateTime="([^"]+)"/i)![1]),['2027-04-02','2027-04-06','2027-04-10']);
+ assert.match(rows[0].attributes,/cash-worksheet-dated-payment-row/);
+ assert.match(rows[1].attributes,/cash-worksheet-actual-only-row/);
+ assert.match(rows[2].attributes,/cash-worksheet-dated-payment-row/);
+ assert.match(rows[0].content,/cash-worksheet-amount">50,000<\/td>/);
+ assert.match(rows[2].content,/cash-worksheet-amount">40,000<\/td>/);
+ assert.match(rows[3].attributes,/cash-worksheet-planned-remainder-row/);
+ assert.match(rows[3].content,/남은 예정 · 일자 미정/);
+ assert.match(rows[3].content,/cash-worksheet-amount">110,000<\/td>/);
+ assert.match(rows[3].content,/>예정<\/span>/);
+ assert.equal((tbody.match(/cash-worksheet-confirm-button/g)||[]).length,1);
+ assert.doesNotMatch(tbody,/cash-worksheet-payment-dates|외 1일|<del|200,000|90,000/);
  assert.match(html,/남은 지출 합계<\/strong><b>110,000/);
+});
+
+test('12월 2일·4일 같은 품목의 실제 출금을 날짜별로 보이고 월 예산·잔여액·달력 및 금액 숨김을 유지한다',()=>{
+ const selected={from:'2027-12-01',to:'2027-12-31'},now='2027-12-04';
+ const history=['09','10','11'].flatMap(month=>[
+  transaction(`month-first-${month}`,`2027-${month}-02`,100000,'합성 월 운영비'),
+  transaction(`month-later-${month}`,`2027-${month}-15`,100000,'합성 월 운영비'),
+ ]);
+ const data=dataset([...history,transaction('dec-first','2027-12-02',27000,'합성 월 운영비'),transaction('dec-later','2027-12-04',41000,'합성 월 운영비')],{
+  accounts:[{id:'account',business_id:'business',name:'합성 계좌',bank:'합성 은행',masked_number:'0001',opening_balance:2000000,opening_balance_date:'2027-11-30'}],
+ });
+ const editable=buildEditableCashPlan(data,selected,now,[]);
+ const worksheet=buildCashPlanWorksheetModel({data,editable,basis:'estimated',range:selected,asOf:now});
+ const funding=buildAccountFunding(editable.plan.businesses,new Map(editable.estimates.businesses.map(item=>[item.business.id,item])),'estimated');
+ const calendarInput={data,items:editable.items,funding,range:selected,asOf:now,basis:'estimated' as const};
+ const calendar=buildCashCalendarModel(calendarInput),before=JSON.stringify({data,editable,worksheet,calendarInput});
+ const html=render(data,'estimated',[],{range:selected,asOf:now});
+ const tbody=html.match(/<tbody>([\s\S]*?)<\/tbody>/)![1];
+ const rows=[...tbody.matchAll(/<tr([^>]*)>([\s\S]*?)<\/tr>/g)].map(item=>({attributes:item[1],content:item[2]}));
+ assert.equal(rows.length,3);
+ assert.deepEqual(rows.slice(0,2).map(row=>row.content.match(/<time dateTime="([^"]+)"/i)![1]),['2027-12-02','2027-12-04']);
+ assert.match(rows[0].content,/cash-worksheet-amount">27,000<\/td>/);
+ assert.match(rows[1].content,/cash-worksheet-amount">41,000<\/td>/);
+ for(const row of rows.slice(0,2))assert.match(row.content,/cash-worksheet-actual-date-badge">실제 출금/);
+ assert.match(rows[2].attributes,/cash-worksheet-planned-remainder-row/);
+ assert.match(rows[2].content,/cash-worksheet-amount">132,000<\/td>/);
+ assert.doesNotMatch(tbody,/cash-worksheet-payment-dates|외 1일|<del|68,000|200,000/);
+ assert.match(html,/남은 지출 합계<\/strong><b>132,000/);
+ assert.deepEqual(worksheet.businesses[0].rows.map(row=>[row.originalAmount,row.recordedAmount,row.remainingAmount]),[[200000,68000,132000]]);
+ assert.deepEqual(calendar.days.filter(day=>day.actualExpenses>0).map(day=>[day.date,day.actualExpenses]),[['2027-12-02',27000],['2027-12-04',41000]]);
+ assert.equal(calendar.actualExpenses,68000);assert.equal(calendar.plannedExpenses,132000);
+ const hidden=render(data,'estimated',[],{range:selected,asOf:now,amountsVisible:false});
+ assert.equal((hidden.match(/cash-worksheet-dated-payment-row/g)||[]).length,2);
+ assert.match(hidden,/<time dateTime="2027-12-04">12월 4일<\/time>/i);
+ assert.doesNotMatch(hidden,/27,000|41,000|68,000|132,000|200,000/);
+ assert.match(hidden,/data-financial-masked="true"/);
+ assert.equal(JSON.stringify({data,editable,worksheet,calendarInput}),before);
+ assert.deepEqual(buildCashCalendarModel(calendarInput),calendar);
+});
+
+test('여러 실제 지급일의 은행 조회가 불완전하면 일별 출금은 보존하고 계획 확인 경고를 남은 예정에 한 번 표시한다',()=>{
+ const history=['01','02','03'].map(month=>transaction(`history-${month}`,`2027-${month}-05`,100000,'합성 서비스'));
+ const first={...bankActual(30000),external_transaction_id:'synthetic-first',txn_date:'2027-04-02'};
+ const second={...bankActual(40000),external_transaction_id:'synthetic-second',txn_date:'2027-04-10'};
+ const data=dataset(history,{bank_plan_actuals:[first,second],bank_plan_coverage:[bankCoverage({to:'2027-04-10',status:'confirmation-needed',reason:'합성 다음 페이지 조회 실패'})]});
+ const html=render(data),tbody=html.match(/<tbody>([\s\S]*?)<\/tbody>/)![1];
+ const rows=[...tbody.matchAll(/<tr([^>]*)>([\s\S]*?)<\/tr>/g)].map(item=>({attributes:item[1],content:item[2]}));
+ const actuals=rows.filter(row=>row.attributes.includes('cash-worksheet-dated-payment-row'));
+ const remaining=rows.find(row=>row.attributes.includes('cash-worksheet-planned-remainder-row'))!;
+ assert.equal(actuals.length,2);
+ assert.deepEqual(actuals.map(row=>row.content.match(/<time dateTime="([^"]+)"/i)![1]),['2027-04-02','2027-04-10']);
+ assert.match(actuals[0].content,/cash-worksheet-amount">30,000<\/td>/);
+ assert.match(actuals[1].content,/cash-worksheet-amount">40,000<\/td>/);
+ for(const row of actuals)assert.match(row.content,/>출금 반영<\/span>/);
+ assert.equal((tbody.match(/>확인 필요<\/span>/g)||[]).length,1);
+ assert.match(remaining.content,/cash-worksheet-payment-confirmation-needed" title="통장 출금 조회가 일부이거나 최신 조회를 완료하지 못했습니다\.">확인 필요<\/span>/);
+ assert.match(remaining.content,/>예정<\/span>/);assert.match(remaining.content,/cash-worksheet-amount">30,000<\/td>/);
+ assert.match(html,/남은 지출 합계<\/strong><b>30,000/);
+ const coveredData=dataset(history,{bank_plan_actuals:[{...first,amount:60000},second],bank_plan_coverage:data.bank_plan_coverage});
+ const coveredEditable=buildEditableCashPlan(coveredData,range,asOf,[]);
+ const coveredModel=buildCashPlanWorksheetModel({data:coveredData,editable:coveredEditable,basis:'estimated',range,asOf});
+ assert.equal(coveredModel.businesses[0].rows[0].status,'spent');
+ assert.ok(coveredModel.businesses[0].rows[0].reconciliationReason);
+ const coveredBudget=render(coveredData);
+ const paidBody=coveredBudget.match(/<tbody>([\s\S]*?)<\/tbody>/)![1];
+ const paidRows=[...paidBody.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/g)].map(item=>item[1]);
+ assert.equal(paidRows.length,2);assert.doesNotMatch(paidBody,/cash-worksheet-planned-remainder-row/);
+ assert.doesNotMatch(paidBody,/>확인 필요<\/span>|cash-worksheet-payment-confirmation-needed/);
+ assert.equal((paidBody.match(/>출금 반영<\/span>/g)||[]).length,2);
+ const overBudget=render(dataset(history,{bank_plan_actuals:[{...first,amount:70000},second],bank_plan_coverage:data.bank_plan_coverage}));
+ const overBody=overBudget.match(/<tbody>([\s\S]*?)<\/tbody>/)![1];
+ assert.doesNotMatch(overBody,/cash-worksheet-planned-remainder-row/);
+ assert.equal((overBody.match(/>예산 초과<\/span>/g)||[]).length,1);
+ assert.match(overBody,/cash-worksheet-payment-over-budget" title="통장 출금 조회가 일부이거나 최신 조회를 완료하지 못했습니다\.">예산 초과<\/span>/);
+});
+
+test('여러 실제 지급일의 사용자 완료·일부 확인 상태와 설명은 원래 월 계획 기준으로 한 번만 표시한다',()=>{
+ const history=['01','02','03'].map(month=>transaction(`history-${month}`,`2027-${month}-05`,200000,'합성 확인 분할'));
+ const data=dataset([...history,transaction('first','2027-04-02',30000,'합성 확인 분할'),transaction('second','2027-04-10',40000,'합성 확인 분할')]);
+ for(const complete of [false,true]){
+  const saved:CashPlanEdit={id:'confirmed-split',business_id:'business',source_type:'estimated',source_key:cashEstimateSourceKey(history[0]),month:'2027-04',title:'합성 확인 분할',account_id:'account',plan_date:'2027-04-05',amount:200000,memo:'',excluded:false,confirmed_amount:70000,confirmed_date:'2027-04-10',confirmation_complete:complete,confirmation_memo:'확인 메모',version:1,updated_at:'2027-04-12T00:00:00Z'};
+  const html=render(data,'estimated',[saved]),tbody=html.match(/<tbody>([\s\S]*?)<\/tbody>/)![1];
+  const rows=[...tbody.matchAll(/<tr([^>]*)>([\s\S]*?)<\/tr>/g)].map(item=>({attributes:item[1],content:item[2]}));
+  const status=complete?'confirmed':'confirmed-partial',label=complete?'확인 완료':'일부 확인',reason=complete?'사용자 출금 완료 확인':'사용자 출금 확인';
+  const statusRow=complete?rows[0]:rows.find(row=>row.attributes.includes('cash-worksheet-planned-remainder-row'))!;
+  assert.equal(rows.filter(row=>row.attributes.includes('cash-worksheet-dated-payment-row')).length,2);
+  assert.equal((tbody.match(/>출금 반영<\/span>/g)||[]).length,2);
+  assert.equal((tbody.match(new RegExp('>'+label+'<\\/span>','g'))||[]).length,1);
+  assert.match(statusRow.content,new RegExp('cash-worksheet-payment-'+status+'" title="'+reason+'">'+label+'<\\/span>'));
+  assert.equal((tbody.match(/>수정<\/button>/g)||[]).length,1);
+  assert.match(html,new RegExp('남은 지출 합계<\\/strong><b>'+(complete?'0':'130,000')));
+  assert.doesNotMatch(tbody,/200,000|70,000|확인 메모/);
+  const hidden=render(data,'estimated',[saved],{amountsVisible:false});
+  assert.match(hidden,new RegExp('title="'+reason+'">'+label+'<\\/span>'));
+  assert.doesNotMatch(hidden,/30,000|40,000|70,000|130,000|200,000/);
+ }
 });
 
 test('직접 확인만 있는 계획에는 실제 통장 지급일 목록을 만들지 않는다',()=>{
@@ -355,15 +463,52 @@ test('계획일과 실제 지급일이 같아도 실제 배지를 붙이고 단�
  assert.match(html,/남은 지출 합계<\/strong><b>0/);
 });
 
-test('지정 계획의 복수 실제 지급일은 첫 실제일과 추가 일수·상세 목록을 보이고 잔여 원래 계획일은 유지한다',()=>{
+test('지정 계획의 복수 실제 지급일은 각각 날짜별 행으로 보이고 남은 예정만 원래 계획일에 표시한다',()=>{
  const history=['01','02','03'].map(month=>transaction(`history-${month}`,`2027-${month}-15`,100000,'합성 분할 지급'));
  const html=render(dataset([...history,transaction('second','2027-04-10',30000,'합성 분할 지급'),transaction('first','2027-04-02',40000,'합성 분할 지급')]));
  const tbody=html.match(/<tbody>([\s\S]*?)<\/tbody>/)![1];
- assert.match(tbody,/<time dateTime="2027-04-02">4월 2일<\/time><span class="cash-worksheet-other-payment-dates"> 외 1일<\/span>/i);
- assert.match(tbody,/<details class="cash-worksheet-payment-dates"><summary>실제 지급 2일<\/summary>/);
- assert.match(tbody,/남은 예정 <time dateTime="2027-04-15">4\/15<\/time> 30,000/i);
- assert.match(tbody,/<time dateTime="2027-04-02">4\/2<\/time><span>40,000원<\/span>[\s\S]*<time dateTime="2027-04-10">4\/10<\/time><span>30,000원<\/span>/i);
+ const rows=[...tbody.matchAll(/<tr([^>]*)>([\s\S]*?)<\/tr>/g)].map(item=>({attributes:item[1],content:item[2]}));
+ assert.equal(rows.length,3);
+ assert.deepEqual(rows.map(row=>row.content.match(/<time dateTime="([^"]+)"/i)![1]),['2027-04-02','2027-04-10','2027-04-15']);
+ assert.match(rows[0].content,/cash-worksheet-amount">40,000<\/td>/);
+ assert.match(rows[1].content,/cash-worksheet-amount">30,000<\/td>/);
+ assert.match(rows[2].attributes,/cash-worksheet-planned-remainder-row/);
+ assert.match(rows[2].content,/cash-worksheet-amount">30,000<\/td>/);
+ assert.match(rows[2].content,/>예정<\/span>/);
+ assert.equal((tbody.match(/cash-worksheet-confirm-button/g)||[]).length,1);
+ assert.doesNotMatch(tbody,/cash-worksheet-payment-dates|외 1일|<del|100,000|70,000/);
  assert.match(html,/남은 지출 합계<\/strong><b>30,000/);
+});
+
+test('여러 날 완납한 계획은 일자별 실제액만 남기고 예정 행과 원래 월 예산을 중복 표시하지 않는다',()=>{
+ const history=['01','02','03'].map(month=>transaction(`history-${month}`,`2027-${month}-15`,100000,'합성 완납'));
+ const html=render(dataset([...history,transaction('first','2027-04-02',40000,'합성 완납'),transaction('last','2027-04-10',60000,'합성 완납')]));
+ const tbody=html.match(/<tbody>([\s\S]*?)<\/tbody>/)![1];
+ assert.equal((tbody.match(/cash-worksheet-dated-payment-row/g)||[]).length,2);
+ assert.match(tbody,/cash-worksheet-amount">40,000<\/td>/);
+ assert.match(tbody,/cash-worksheet-amount">60,000<\/td>/);
+ assert.equal((tbody.match(/cash-worksheet-confirm-button/g)||[]).length,1);
+ assert.doesNotMatch(tbody,/cash-worksheet-planned-remainder-row|100,000|2027-04-15|<del/);
+ assert.match(html,/남은 지출 합계<\/strong><b>0/);
+});
+
+test('여러 실제 지급일의 반환은 일별 총출금을 유지하며 월 순지출·반환 안내와 수정 버튼을 한 번만 표시한다',()=>{
+ const history=['01','02','03'].map(month=>transaction(`return-history-${month}`,`2027-${month}-05`,150000,'합성 반환 분할'));
+ const data=dataset([...history,transaction('first','2027-04-06',80000,'합성 반환 분할'),transaction('second','2027-04-09',100000,'합성 반환 분할')]);
+ const editable=buildEditableCashPlan(data,range,asOf,[]),item=editable.items.find(row=>row.title==='합성 반환 분할')!;
+ const {action,...change}=cashPlanPaymentConfirmationChange(item,{amount:180000,date:'2027-04-09',complete:true,memo:'합성 반환 확인',returnedAmount:63000,returnedDate:'2027-04-10'});
+ assert.equal(action,'payment_confirmation');
+ const saved:CashPlanEdit={...change,version:1,updated_at:'2027-04-12T00:00:00Z'};
+ const html=render(data,'estimated',[saved]),tbody=html.match(/<tbody>([\s\S]*?)<\/tbody>/)![1];
+ assert.equal((tbody.match(/cash-worksheet-dated-payment-row/g)||[]).length,2);
+ assert.match(tbody,/cash-worksheet-amount">80,000/);assert.match(tbody,/cash-worksheet-amount">100,000/);
+ assert.equal((tbody.match(/월 순지출 117,000/g)||[]).length,1);
+ assert.equal((tbody.match(/반환 63,000/g)||[]).length,1);
+ assert.equal((tbody.match(/>수정<\/button>/g)||[]).length,1);
+ assert.doesNotMatch(tbody,/cash-worksheet-planned-remainder-row|cash-worksheet-actual-only-row|<del/);
+ assert.match(html,/남은 지출 합계<\/strong><b>0/);
+ const hidden=render(data,'estimated',[saved],{amountsVisible:false});
+ assert.doesNotMatch(hidden,/80,000|100,000|117,000|63,000/);
 });
 
 test('계획 없는 실제 출금은 날짜순 읽기 전용 행으로 추가하고 예정 금액과 합계는 유지한다',()=>{
