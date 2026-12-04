@@ -35,7 +35,7 @@ function render(data:Dataset,basis:'estimated'|'registered'='estimated',edits:Ca
   plans:editable.plan.businesses,estimates:new Map(editable.estimates.businesses.map(item=>[item.business.id,item])),
   worksheetBusinesses:new Map(worksheet.businesses.map(item=>[item.businessId,item])),
   latestBalances:new Map(buildLatestCashBalances(data,now).businesses.map(item=>[item.business.id,item])),
-  basis,selectedBusiness:'',onOpenDetail:()=>{},onEditBusiness:()=>{},onConfirmPayment:()=>{},...componentOptions,
+  basis,range:selected,selectedBusiness:'',onOpenDetail:()=>{},onEditBusiness:()=>{},onConfirmPayment:()=>{},...componentOptions,
  });
  return renderToStaticMarkup(amountsVisible===undefined?worksheetElement:createElement(FinancialVisibilityContext.Provider,{value:{amountsVisible,preferenceReady:true,toggleAmountsVisible:()=>{},privateValue:value=>financialDisplayValue(value,amountsVisible),privateText:text=>amountsVisible?text:redactFinancialText(text)}},worksheetElement));
 }
@@ -147,7 +147,7 @@ test('명시적으로 납부 완료한 세금만 완료 표시하고 확인되�
  assert.match(html,/남은 지출 합계<\/strong><b>0/);
 });
 
-test('사업자가 네 개이면 기존 네 칸 배치와 3열 표를 유지한다',()=>{
+test('사업자별 크게보기 버튼을 제공하며 기존 네 칸 배치·3열 표·계획 편집을 중복 없이 유지한다',()=>{
  const base=dataset();
  const data={...base,businesses:[1,2,3,4].map(index=>({...base.businesses[0],id:`business-${index}`,name:`합성 사업자 ${index}`}))};
  const html=render(data);
@@ -155,6 +155,12 @@ test('사업자가 네 개이면 기존 네 칸 배치와 3열 표를 유지한�
  assert.equal((html.match(/<th scope="col">품목/g)||[]).length,4);
  assert.equal((html.match(/<th scope="col">금액/g)||[]).length,4);
  assert.equal((html.match(/<th scope="col">비고/g)||[]).length,4);
+ assert.equal((html.match(/cash-worksheet-enlarge/g)||[]).length,4);
+ for(const business of data.businesses){
+  assert.match(html,new RegExp('aria-label="'+business.name+' 지출계획표 크게보기" aria-haspopup="dialog"'));
+  assert.match(html,new RegExp('aria-label="'+business.name+' 계획 편집" aria-haspopup="dialog"'));
+ }
+ assert.doesNotMatch(html,/role="dialog"|cash-worksheet-dialog-body/);
 });
 
 test('미래 출금은 현재 실적으로 표시하지 않고 0원 반영은 추정액을 취소하지 않는다',()=>{

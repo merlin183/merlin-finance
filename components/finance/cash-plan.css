@@ -148,17 +148,80 @@
 .cash-worksheet-heading h3{display:flex;align-items:center;gap:5px;min-width:0;font-size:12px;line-height:1.35;font-weight:700;overflow-wrap:anywhere}
 .cash-worksheet-heading h3 i{width:6px;height:6px;flex-shrink:0;border-radius:50%}
 .cash-worksheet-heading .cash-plan-overview-detail{flex-shrink:0;padding:0 3px!important;font-size:10px!important;height:25px!important}
+.cash-worksheet-heading-actions .cash-worksheet-enlarge{gap:3px}
+.cash-worksheet-enlarge>svg{width:12px;height:12px}
 .cash-worksheet-count{display:flex;align-items:center;justify-content:space-between;margin:0 0 5px;font-size:10px;line-height:1.4;color:var(--muted-foreground)}
 .cash-worksheet-rows{height:clamp(180px,calc(100dvh - 600px),320px);overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;border:1px solid var(--worksheet-line);background:var(--card)}
 .cash-worksheet-table{width:100%;table-layout:fixed;border-collapse:separate;border-spacing:0;font-variant-numeric:tabular-nums}
+.cash-worksheet-dialog[data-slot=dialog-content]{
+  --worksheet-dialog-max-width:calc(100vw - 24px);
+  --worksheet-dialog-max-height:calc(100dvh - 24px);
+  display:flex;
+  flex-direction:column;
+  width:min(980px, var(--worksheet-dialog-max-width));
+  height:min(760px, 85dvh);
+  min-width:min(420px, var(--worksheet-dialog-max-width));
+  min-height:min(380px, var(--worksheet-dialog-max-height));
+  max-width:var(--worksheet-dialog-max-width);
+  max-height:var(--worksheet-dialog-max-height);
+  padding:0 0 12px;
+  gap:0;
+  overflow:hidden;
+  resize:both;
+  background:var(--card);
+}
+.cash-worksheet-dialog.cash-worksheet-dialog-maximized[data-slot=dialog-content]{
+  width:var(--worksheet-dialog-max-width)!important;
+  height:var(--worksheet-dialog-max-height)!important;
+  resize:none;
+}
+.cash-worksheet-dialog-header[data-slot=dialog-header]{
+  flex:0 0 auto;
+  flex-direction:row;
+  flex-wrap:wrap;
+  align-items:flex-start;
+  justify-content:space-between;
+  gap:8px 16px;
+  padding:14px 18px 12px;
+  border-bottom:1px solid var(--border);
+  text-align:left;
+}
+.cash-worksheet-dialog-header [data-slot=dialog-description]{margin-top:4px;font-size:12px;line-height:1.5}
+.cash-worksheet-dialog-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.cash-worksheet-resize-hint{display:block;margin-top:3px}
+.cash-worksheet-dialog-body{flex:1 1 auto;min-height:0;overflow:auto;padding:8px 18px 0;overscroll-behavior:contain}
+.cash-worksheet-dialog-body .cash-worksheet-business{display:flex;flex-direction:column;min-height:100%;height:100%}
+.cash-worksheet-dialog-body .cash-worksheet-business>*{flex-shrink:0}
+.cash-worksheet-dialog-body .cash-worksheet-heading{justify-content:flex-end}
+.cash-worksheet-dialog-body .cash-worksheet-heading-actions{gap:6px}
+.cash-worksheet-dialog-body .cash-worksheet-rows{flex:1 0 144px;height:auto}
+.cash-worksheet-dialog-body .cash-worksheet-count{font-size:12px}
+.cash-worksheet-dialog-body .cash-worksheet-table{min-width:310px}
+.cash-worksheet-dialog-body .cash-worksheet-table th,
+.cash-worksheet-dialog-body .cash-worksheet-table td{padding:7px 10px!important;font-size:13px}
+.cash-worksheet-dialog-body .cash-worksheet-balances{font-size:12px}
+@media(pointer:coarse){
+  .cash-worksheet-dialog[data-slot=dialog-content]{resize:none}
+  .cash-worksheet-resize-hint{display:none}
+}
+@media(max-width:600px){
+  .cash-worksheet-dialog-header[data-slot=dialog-header]{padding:12px}
+  .cash-worksheet-dialog-body{padding-inline:10px}
+}
+@media print{
+  .cash-worksheet-dialog[data-slot=dialog-content],
+  [data-slot=dialog-overlay]:has(+.cash-worksheet-dialog){display:none!important}
+}
 .cash-worksheet-item-col{width:42%}
 .cash-worksheet-money-col{width:31%}
 .cash-worksheet-note-col{width:27%}
-.cash-plan-overview .cash-worksheet-table th,.cash-plan-overview .cash-worksheet-table td{box-sizing:border-box;min-width:0;height:auto;padding:5px 5px!important;border:0;border-right:1px solid var(--worksheet-line);border-bottom:1px solid var(--worksheet-line);font-size:11px;line-height:1.5;vertical-align:top;white-space:normal;overflow-wrap:anywhere}
+:is(.cash-plan-overview,.cash-worksheet-dialog) .cash-worksheet-table th,:is(.cash-plan-overview,.cash-worksheet-dialog) .cash-worksheet-table td{box-sizing:border-box;min-width:0;height:auto;padding:5px 5px!important;border:0;border-right:1px solid var(--worksheet-line);border-bottom:1px solid var(--worksheet-line);font-size:11px;line-height:1.5;vertical-align:top;white-space:normal;overflow-wrap:anywhere}
 .cash-worksheet-table th:last-child,.cash-worksheet-table td:last-child{border-right:0}
 .cash-worksheet-table thead th{position:sticky;top:0;z-index:1;background:var(--worksheet-header);background-clip:padding-box;text-align:center;font-size:11px;font-weight:700;color:var(--foreground);padding-top:6px!important;padding-bottom:6px!important}
 .cash-worksheet-table tbody th{text-align:left;font-weight:400;background:var(--worksheet-item);overflow-wrap:anywhere}
-.cash-plan-overview .cash-worksheet-table tbody th{color:var(--foreground)}
+:is(.cash-plan-overview,.cash-worksheet-dialog) .cash-worksheet-table tbody th{color:var(--foreground)}
+.cash-worksheet-dialog-body .cash-worksheet-table th,
+.cash-worksheet-dialog-body .cash-worksheet-table td{padding:7px 10px!important;font-size:13px}
 .cash-worksheet-table time,.cash-worksheet-undated{font-weight:600;white-space:nowrap}
 .cash-worksheet-payment-dates{display:block;margin-top:3px;color:var(--muted-foreground);font-size:10px;font-weight:400;line-height:1.5}
 .cash-worksheet-payment-dates>summary{cursor:pointer;width:fit-content}
@@ -173,7 +236,7 @@
 .cash-worksheet-remaining-month-budget>small{display:block;font-size:inherit;color:inherit}
 .cash-worksheet-internal-tag,.cash-worksheet-actual-only-source,.cash-worksheet-actual-only-category{display:block;margin-top:3px;font-size:10px;font-weight:400;line-height:1.5;color:var(--muted-foreground)}
 .cash-worksheet-plan-category{display:block;margin-top:3px;font-size:10px;font-weight:400;line-height:1.5;color:var(--muted-foreground)}.cash-worksheet-actual-apply{display:inline-block;margin-top:4px;font-size:10px;line-height:1.5;color:var(--primary);text-decoration:underline;text-underline-offset:2px}
-.cash-plan-overview .cash-worksheet-table .cash-worksheet-amount{text-align:right;white-space:nowrap;overflow-wrap:normal;letter-spacing:-.035em}
+:is(.cash-plan-overview,.cash-worksheet-dialog) .cash-worksheet-table .cash-worksheet-amount{text-align:right;white-space:nowrap;overflow-wrap:normal;letter-spacing:-.035em}
 .cash-worksheet-note{color:var(--muted-foreground);overflow-wrap:anywhere;font-size:10px!important}
 .cash-worksheet-estimate-changed{display:block;font-size:10px;font-weight:400;color:var(--destructive);text-decoration-color:var(--destructive)}
 .cash-worksheet-actual{display:block;font-size:11px;font-weight:600;color:var(--foreground)}
@@ -231,8 +294,8 @@
 .cash-worksheet-pending>summary{cursor:pointer;font-size:10px}
 .cash-worksheet-pending>p{margin-top:4px;font-size:10px}
 @media(max-width:600px){.cash-plan-tools{margin-left:16px;margin-right:16px;gap:7px}.cash-plan-tools>.cash-plan-overview-note{white-space:normal}.cash-plan-tool-label{width:100%;padding:0}.cash-plan-sync-actions{gap:5px}.cash-worksheet-heading-actions>[data-slot=button]{padding-left:4px;padding-right:4px}}
-.cash-plan-overview .cash-worksheet-table .cash-worksheet-tax-row th,.cash-plan-overview .cash-worksheet-table .cash-worksheet-tax-row td{background:color-mix(in srgb,#e45c68 7%,var(--card));color:var(--destructive);border-bottom-color:color-mix(in srgb,#b52736 28%,var(--worksheet-line))}
-.cash-plan-overview .cash-worksheet-table .cash-worksheet-tax-row th{border-left:3px solid #b52736;font-weight:600}
+:is(.cash-plan-overview,.cash-worksheet-dialog) .cash-worksheet-table .cash-worksheet-tax-row th,:is(.cash-plan-overview,.cash-worksheet-dialog) .cash-worksheet-table .cash-worksheet-tax-row td{background:color-mix(in srgb,#e45c68 7%,var(--card));color:var(--destructive);border-bottom-color:color-mix(in srgb,#b52736 28%,var(--worksheet-line))}
+:is(.cash-plan-overview,.cash-worksheet-dialog) .cash-worksheet-table .cash-worksheet-tax-row th{border-left:3px solid #b52736;font-weight:600}
 .cash-worksheet-tax-badge{display:block;width:fit-content;font-size:9px;font-weight:700;background:color-mix(in srgb,#b52736 9%,var(--card));border-radius:3px;padding:1px 4px;margin-bottom:3px}
 .cash-series-panel{overflow:hidden}
 .cash-series-controls{display:flex;align-items:center;gap:5px}

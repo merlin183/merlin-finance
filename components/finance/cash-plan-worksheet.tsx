@@ -1,12 +1,15 @@
 import {FinancialValue,FinancialText,useFinancialVisibility} from './financial-visibility';
-import {memo,useMemo,type MouseEvent} from 'react';
+import {memo,useCallback,useMemo,useRef,useState,type MouseEvent} from 'react';
+import {Maximize2,Minimize2} from 'lucide-react';
 import {Button} from '@/components/ui/button';
+import {Dialog,DialogClose,DialogContent,DialogDescription,DialogHeader,DialogTitle} from '@/components/ui/dialog';
 import {FinanceLink} from './common';
 import {CashAccountBalances} from './cash-account-balances';
 import type {CashPlanBusiness} from '@/lib/finance/cash-plan';
 import type {CashEstimateBusiness} from '@/lib/finance/cash-estimates';
 import type {CashPlanWorksheetActualOnlyRow,CashPlanWorksheetBusiness,CashPlanWorksheetRow} from '@/lib/finance/cash-plan-worksheet-model';
 import {latestBalanceRecordLabel,type LatestCashBusiness} from '@/lib/finance/latest-cash-balances';
+import type {DateRange} from '@/lib/finance/date-range';
 
 type WorksheetProps={
  plans:CashPlanBusiness[];
@@ -22,6 +25,7 @@ type WorksheetProps={
  confirmingKey?:string;
  saving?:boolean;
  settlementIncome?:Map<string,number>;
+ range?:DateRange;
 };
 const digits=(value:number)=>value.toLocaleString('ko-KR');
 const balanceText=(value:number|null)=>value===null?'확인 필요':digits(value);
@@ -72,7 +76,7 @@ function ActualOnlyWorksheetRow({row,account,onEditCategory,saving}:{row:CashPla
  </tr>;
 }
 
-const BusinessWorksheet=memo(function BusinessWorksheet({plan,estimate,worksheet,latest,basis,selectedBusiness,onOpenDetail,onEditBusiness,onConfirmPayment,onEditActualCategory,confirmingKey,saving,settlementIncome=0}:{
+const BusinessWorksheet=memo(function BusinessWorksheet({plan,estimate,worksheet,latest,basis,selectedBusiness,onOpenDetail,onEditBusiness,onConfirmPayment,onEditActualCategory,confirmingKey,saving,settlementIncome=0,onEnlarge,enlarged=false}:{
  plan:CashPlanBusiness;estimate:CashEstimateBusiness|undefined;
  worksheet:CashPlanWorksheetBusiness|undefined;
  latest:LatestCashBusiness|undefined;
@@ -81,6 +85,8 @@ const BusinessWorksheet=memo(function BusinessWorksheet({plan,estimate,worksheet
  onConfirmPayment:WorksheetProps['onConfirmPayment'];confirmingKey:WorksheetProps['confirmingKey'];saving:WorksheetProps['saving'];
  onEditActualCategory:WorksheetProps['onEditActualCategory'];
  settlementIncome?:number;
+ onEnlarge?:(businessId:string,event:MouseEvent<HTMLButtonElement>)=>void;
+ enlarged?:boolean;
 }){
  const {privateText}=useFinancialVisibility();
  const estimated=basis==='estimated';
@@ -103,8 +109,25 @@ const BusinessWorksheet=memo(function BusinessWorksheet({plan,estimate,worksheet
  const name=plan.business.name;
  return <section className="cash-worksheet-business" aria-label={privateText(`${name} 지출 계획표`)}>
   <header className="cash-worksheet-heading">
-   <h3><i style={{background:plan.business.color}} aria-hidden="true"/>{name}</h3>
-   <div className="cash-worksheet-heading-actions"><Button type="button" variant="outline" size="sm" aria-label={privateText(`${name} 계획 편집`)} aria-haspopup="dialog" onClick={event=>onEditBusiness(plan.business.id,event)}>계획 편집</Button><Button type="button" variant="ghost" size="sm" className="cash-plan-overview-detail" aria-label={privateText(`${name} 자금 상세보기`)} aria-haspopup="dialog" aria-expanded={selectedBusiness===plan.business.id} onClick={event=>onOpenDetail(plan.business.id,event)}>상세보기</Button></div>
+   {!enlarged&&<h3><i style={{background:plan.business.color}} aria-hidden="true"/>{name}</h3>}
+   <div className="cash-worksheet-heading-actions">
+    {!enlarged&&onEnlarge&&<Button
+     type="button" variant="outline" size="sm" className="cash-worksheet-enlarge"
+     aria-label={privateText(`${name} 지출계획표 크게보기`)} aria-haspopup="dialog"
+     onClick={event=>onEnlarge(plan.business.id,event)}
+    ><Maximize2 size={13} aria-hidden="true"/>크게보기</Button>}
+    <Button
+     type="button" variant="outline" size="sm"
+     aria-label={privateText(`${name} 계획 편집`)} aria-haspopup="dialog"
+     onClick={event=>onEditBusiness(plan.business.id,event)}
+    >계획 편집</Button>
+    <Button
+     type="button" variant="ghost" size="sm" className="cash-plan-overview-detail"
+     aria-label={privateText(`${name} 자금 상세보기`)} aria-haspopup="dialog"
+     aria-expanded={selectedBusiness===plan.business.id}
+     onClick={event=>onOpenDetail(plan.business.id,event)}
+    >상세보기</Button>
+   </div>
   </header>
   <div className="cash-worksheet-count"><span>기간 전체 계획 · {rows.length}건{actualOnlyRows.length>0&&<> · 별도 실제 {actualOnlyRows.length}건</>}</span> <span>단위: 원</span></div>
   <div className="cash-worksheet-rows" role="region" aria-label={privateText(`${name} 지출 항목. 항목이 많으면 위아래로 이동할 수 있습니다.`)} tabIndex={0}>
@@ -150,11 +173,101 @@ const BusinessWorksheet=memo(function BusinessWorksheet({plan,estimate,worksheet
  </section>;
 });
 
-export function CashPlanWorksheet({plans,estimates,worksheetBusinesses,latestBalances,basis,selectedBusiness,onOpenDetail,onEditBusiness,onConfirmPayment,onEditActualCategory,confirmingKey,saving,settlementIncome}:WorksheetProps){
- return <div className="cash-worksheet-scroll" role="region" aria-label="사업자별 지출 계획표. 좁은 화면에서는 좌우로 이동할 수 있습니다." tabIndex={0}>
-  <details className="cash-worksheet-legend"><summary>표 읽는 법</summary><p>실제 출금이 다르면 <del>추정액</del> 아래에 실제액을 표시합니다. 잔액은 남은 예산만 차감합니다.</p><p>동기화한 은행 출금도 계획에 반영합니다. 비고의 ‘확인’으로 지급 여부를 직접 반영할 수 있습니다.</p></details>
-  <div className="cash-worksheet-grid" style={{gridTemplateColumns:`repeat(${Math.min(plans.length,4)},minmax(216px,1fr))`}}>
-   {plans.map(plan=><BusinessWorksheet key={plan.business.id} plan={plan} estimate={estimates.get(plan.business.id)} worksheet={worksheetBusinesses.get(plan.business.id)} latest={latestBalances.get(plan.business.id)} basis={basis} selectedBusiness={selectedBusiness} onOpenDetail={onOpenDetail} onEditBusiness={onEditBusiness} onConfirmPayment={onConfirmPayment} onEditActualCategory={onEditActualCategory} confirmingKey={confirmingKey} saving={saving} settlementIncome={settlementIncome?.get(plan.business.id)??0}/>)}
+export function CashPlanWorksheet({
+ plans,estimates,worksheetBusinesses,latestBalances,basis,selectedBusiness,
+ onOpenDetail,onEditBusiness,onConfirmPayment,onEditActualCategory,
+ confirmingKey,saving,settlementIncome,range,
+}:WorksheetProps){
+ const {privateText}=useFinancialVisibility();
+ const [expandedBusinessId,setExpandedBusinessId]=useState('');
+ const [maximized,setMaximized]=useState(false);
+ const enlargeTriggerRef=useRef<HTMLButtonElement|null>(null);
+ const closeButtonRef=useRef<HTMLButtonElement|null>(null);
+ const openWorksheet=useCallback((businessId:string,event:MouseEvent<HTMLButtonElement>)=>{
+  enlargeTriggerRef.current=event.currentTarget;
+  setMaximized(false);
+  setExpandedBusinessId(businessId);
+ },[]);
+ const expandedPlan=plans.find(plan=>plan.business.id===expandedBusinessId);
+ // Both surfaces receive the same rows, privacy context and original callbacks.
+ // Leave the large view mounted when a sibling edit/confirmation dialog opens,
+ // so its existing return-focus target remains connected after that dialog closes.
+ const businessWorksheet=(plan:CashPlanBusiness,enlarged=false)=><BusinessWorksheet
+  key={plan.business.id}
+  plan={plan}
+  estimate={estimates.get(plan.business.id)}
+  worksheet={worksheetBusinesses.get(plan.business.id)}
+  latest={latestBalances.get(plan.business.id)}
+  basis={basis}
+  selectedBusiness={selectedBusiness}
+  onOpenDetail={onOpenDetail}
+  onEditBusiness={onEditBusiness}
+  onConfirmPayment={onConfirmPayment}
+  onEditActualCategory={onEditActualCategory}
+  confirmingKey={confirmingKey}
+  saving={saving}
+  settlementIncome={settlementIncome?.get(plan.business.id)??0}
+  onEnlarge={openWorksheet}
+  enlarged={enlarged}
+ />;
+ return <>
+  <div className="cash-worksheet-scroll" role="region" aria-label="사업자별 지출 계획표. 좁은 화면에서는 좌우로 이동할 수 있습니다." tabIndex={0}>
+   <details className="cash-worksheet-legend">
+    <summary>표 읽는 법</summary>
+    <p>실제 출금이 다르면 <del>추정액</del> 아래에 실제액을 표시합니다. 잔액은 남은 예산만 차감합니다.</p>
+    <p>동기화한 은행 출금도 계획에 반영합니다. 비고의 ‘확인’으로 지급 여부를 직접 반영할 수 있습니다.</p>
+   </details>
+   <div className="cash-worksheet-grid" style={{gridTemplateColumns:`repeat(${Math.min(plans.length,4)},minmax(216px,1fr))`}}>
+    {plans.map(plan=>businessWorksheet(plan))}
+   </div>
   </div>
- </div>;
+  <Dialog open={!!expandedPlan} onOpenChange={open=>{
+   if(!open){
+    setExpandedBusinessId('');
+    setMaximized(false);
+   }
+  }}>
+   <DialogContent
+    className={`cash-worksheet-dialog${maximized?' cash-worksheet-dialog-maximized':''}`}
+    showCloseButton={false}
+    onOpenAutoFocus={event=>{
+     event.preventDefault();
+     closeButtonRef.current?.focus({preventScroll:true});
+    }}
+    onCloseAutoFocus={event=>{
+     event.preventDefault();
+     enlargeTriggerRef.current?.focus({preventScroll:true});
+    }}
+   >
+    <DialogHeader className="cash-worksheet-dialog-header">
+     <div>
+      <DialogTitle>{expandedPlan&&<FinancialText value={expandedPlan.business.name}/>} 지출계획표</DialogTitle>
+      <DialogDescription>
+       {range&&<>{range.from} ~ {range.to} · </>}단위: 원
+       {!maximized&&<span className="cash-worksheet-resize-hint">오른쪽 아래 모서리를 끌어 크기 조절</span>}
+      </DialogDescription>
+     </div>
+     <div className="cash-worksheet-dialog-actions">
+      <Button
+       type="button" variant="outline" size="sm"
+       onClick={()=>setMaximized(value=>!value)}
+       aria-label={maximized?'지출계획표 원래 크기로':'지출계획표 최대화'}
+      >
+       {maximized?<Minimize2 size={15} aria-hidden="true"/>:<Maximize2 size={15} aria-hidden="true"/>}
+       {maximized?'원래 크기':'최대화'}
+      </Button>
+      <DialogClose asChild>
+       <Button
+        ref={closeButtonRef} type="button" variant="outline" size="sm"
+        aria-label={privateText(`${expandedPlan?.business.name??''} 지출계획표 닫기`)}
+       >닫기</Button>
+      </DialogClose>
+     </div>
+    </DialogHeader>
+    <div className="cash-worksheet-dialog-body">
+     {expandedPlan&&businessWorksheet(expandedPlan,true)}
+    </div>
+   </DialogContent>
+  </Dialog>
+ </>;
 }
