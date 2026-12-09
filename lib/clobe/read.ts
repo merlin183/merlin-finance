@@ -62,8 +62,9 @@ async function bankAccounts(session:ClobeReadSession,companyId:string){
  if(new Set(result.accounts.map(account=>account.bankAccountId)).size!==result.accounts.length)throw new ClobeReadError('invalid_response');
  return result.accounts;
 }
-export async function readClobeAccounts(session:ClobeReadSession,now:()=>number=Date.now):Promise<ClobeAccountsResponse>{
- const context=await companies(session);
+export async function readClobeAccounts(session:ClobeReadSession,now:()=>number=Date.now,companyIds?:ReadonlySet<string>):Promise<ClobeAccountsResponse>{
+ const available=await companies(session);
+ const context=companyIds?available.filter(company=>companyIds.has(company.companyId)):available;
  const result:ClobeAccountsResponse['companies']=[];
  // Bound upstream concurrency and preserve context order, including partial failures.
  for(let i=0;i<context.length;i+=4){

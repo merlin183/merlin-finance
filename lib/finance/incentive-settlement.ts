@@ -102,6 +102,8 @@ const periodFields=z.object({
  rows:z.array(incentiveRowSchema).max(366),
 }).strict();
 export type IncentivePeriod=z.infer<typeof periodFields>;
+export const INCENTIVE_BANK_DRAFT_PREFIX='bank-draft:';
+export const INCENTIVE_BANK_DRAFT_SOURCE='Clobe 은행 거래 검토';
 
 function rowAmounts(row:IncentiveRow){
  const originalRevenue=decimalFraction(row.revenue);
@@ -168,8 +170,13 @@ export const incentivePeriodSchema=periodFields.superRefine((period,context)=>{
 
 const dayNumber=(date:string)=>Date.parse(`${date}T00:00:00Z`)/DAY_MS;
 const dateFromDay=(day:number)=>new Date(day*DAY_MS).toISOString().slice(0,10);
+export function isIncentiveBankDraft(row:IncentiveRow){
+ return row.id.startsWith(INCENTIVE_BANK_DRAFT_PREFIX)&&row.source===INCENTIVE_BANK_DRAFT_SOURCE
+  &&row.status==='draft'&&Number(row.revenue)===0&&row.eligibleCosts===0&&!row.revenueBasis;
+}
 function sourceCoverage(period:IncentivePeriod){
- const ordered=[...period.rows].sort((left,right)=>left.from.localeCompare(right.from));
+ const activity=period.rows.filter(row=>!isIncentiveBankDraft(row)||!!row.adjustments?.length);
+ const ordered=period.rows.filter(row=>!isIncentiveBankDraft(row)).sort((left,right)=>left.from.localeCompare(right.from));
  const from=dayNumber(period.from),to=dayNumber(period.to);
  const missingRanges:DateRange[]=[];
  let cursor=from,coveredDays=0;
@@ -188,10 +195,10 @@ function sourceCoverage(period:IncentivePeriod){
   return cursor===from?null:dateFromDay(cursor-1);
  };
  return {
-  hasData:ordered.length>0,complete:missingRanges.length===0,
+  hasData:activity.length>0,complete:missingRanges.length===0,
   through:continuousThrough(false),reviewedThrough:continuousThrough(true),
   latestSourceDate:ordered.at(-1)?.to??null,missingRanges,
-  draftRowIds:ordered.filter(row=>row.status==='draft').map(row=>row.id),
+  draftRowIds:activity.filter(row=>row.status==='draft').map(row=>row.id),
   coveredDays,totalDays:to-from+1,
  };
 }

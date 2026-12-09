@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {calculateIncentiveSettlement,incentivePeriodSchema,incentiveRowSchema,type IncentivePeriod,type IncentiveRow} from '../lib/finance/incentive-settlement';
+import {calculateIncentiveSettlement,INCENTIVE_BANK_DRAFT_PREFIX,INCENTIVE_BANK_DRAFT_SOURCE,incentivePeriodSchema,incentiveRowSchema,type IncentivePeriod,type IncentiveRow} from '../lib/finance/incentive-settlement';
 
 const sourceRow=(patch:Partial<IncentiveRow>={}):IncentiveRow=>({
  id:'synthetic-source',from:'2028-01-01',to:'2028-01-31',revenue:'1000',eligibleCosts:250,
@@ -18,6 +18,25 @@ function freeze<T>(value:T):T{
  }
  return value;
 }
+
+test('은행 거래만 선택한 초안은 비용에 합산하되 월 전체 기초가 입력된 것으로 보지 않는다',()=>{
+ const row=sourceRow({
+  id:INCENTIVE_BANK_DRAFT_PREFIX+'2028-01-01',source:INCENTIVE_BANK_DRAFT_SOURCE,
+  revenue:'0',eligibleCosts:0,status:'draft',
+  adjustments:[{id:'clobe-bank:demo:1',kind:'cost',amount:120,note:'합성 은행 청구'}],
+ });
+ const result=calculateIncentiveSettlement(period({rows:[row]}));
+ assert.equal(result.totals.eligibleCosts,120);
+ assert.equal(result.coverage.hasData,true);
+ assert.equal(result.coverage.through,null);
+ assert.deepEqual(result.coverage.missingRanges,[{from:'2028-01-01',to:'2028-03-31'}]);
+
+ const removed=calculateIncentiveSettlement(period({rows:[{...row,adjustments:[]}]}));
+ assert.equal(removed.totals.eligibleCosts,null);
+ assert.equal(removed.rows[0]?.id,row.id);
+ const baseline=calculateIncentiveSettlement(period({rows:[{...row,revenue:'500'}]}));
+ assert.equal(baseline.coverage.through,'2028-01-31');
+});
 
 test('전체 정산 기간의 손실 구간도 누적 Q에 포함하고 개인과 팀 전체 재원을 마지막에 각각 반올림한다',()=>{
  const result=calculateIncentiveSettlement(period({rows:[

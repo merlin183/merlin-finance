@@ -9,7 +9,7 @@ import {register} from 'tsx/cjs/api';
 const require=createRequire(import.meta.url),originalLoad=Module._load,previousCss=require.extensions['.css'];
 const unregister=require.extensions['.tsx']?()=>{}:register();
 const shell=({children})=>h('div',null,children);
-let views,privacy,visibility;
+let views,bank,privacy,visibility;
 try{
  require.extensions['.css']=()=>{};
  Module._load=function(name,parent,isMain){
@@ -18,6 +18,7 @@ try{
   return originalLoad.call(this,name,parent,isMain);
  };
  views=require('../components/finance/incentive-report.tsx');
+ bank=require('../components/finance/incentive-bank-review.tsx');
  privacy=require('../components/finance/financial-visibility.tsx');
  visibility=require('../lib/finance/financial-visibility.ts');
 }finally{
@@ -95,4 +96,48 @@ test('추가 입력창은 별도 필드와 기존 추가 내역을 표시하고 
  const hidden=render(views.IncentiveRowEditor,props,false);
  assert.doesNotMatch(hidden,/278,003|287,004/);
  assert.match(hidden,/금액 표시를 켜면 수정·저장/);
+});
+
+test('정산 화면은 실제 분수에서 소수점을 버리고 손실 부호를 보존한다',()=>{
+ const input=period();
+ input.rows[0].revenue='19.999999';
+ input.rows[0].revenueBasis.vatBps=10000;
+ input.rows[0].eligibleCosts=11;
+ const before=JSON.stringify(input),html=render(views.IncentivePeriodReport,{period:input});
+ assert.match(html,/매출 총액<\/h3><strong>9<small>원<\/small>/);
+ assert.match(html,/차감 후 이익<\/h3><strong>-1<small>원<\/small>/);
+ assert.match(html,/배분 기준액<\/h3><strong>0<small>원<\/small>/);
+ assert.doesNotMatch(html,/19\.999999|9\.999999|-1\.000001/);
+ assert.equal(JSON.stringify(input),before);
+});
+
+const deposit=()=>({id:'clobe-bank:10000000-0000-4000-8000-000000000000:100',date:'2028-01-08',time:'12:06:22',account:'합성 은행 계좌',
+ description:'합성 매출 입금 상호',direction:'in',amount:255667,category:'합성 입금 분류'});
+const withdrawal=()=>({...deposit(),id:'clobe-bank:10000000-0000-4000-8000-000000000000:101',description:'합성 외주 출금 상호',direction:'out',amount:778899,category:'합성 출금 분류'});
+
+test('은행 거래 표는 입금과 출금, 원본 금액과 선택 반영 금액을 구분한다',()=>{
+ const input=period(),incoming=deposit(),outgoing=withdrawal();
+ input.rows[0].adjustments=[{id:outgoing.id,kind:'cost',amount:652241,note:'선택 반영 비용 메모'}];
+ const props={rows:[incoming,outgoing],period:input,onSelect(){}};
+ const html=render(bank.IncentiveBankTable,props);
+ for(const value of ['은행 원본 금액','정산 반영','입금','출금','+255,667원','−778,899원','652,241원','미반영','선택','수정'])assert.ok(html.includes(value),value);
+ const hidden=render(bank.IncentiveBankTable,props,false);
+ for(const value of ['255,667','778,899','652,241','합성 은행 계좌','합성 매출 입금 상호','합성 외주 출금 상호','합성 출금 분류'])assert.ok(!hidden.includes(value),value);
+ assert.match(hidden,/2028-01-08/);
+ assert.match(hidden,/data-financial-masked="true"/);
+});
+
+test('은행 입금 편집은 부가세 제외 금액을 직접 입력하고 기존 선택을 취소할 수 있다',()=>{
+ const input=period(),row=deposit();
+ const props={editing:{period:input,version:1,row},onClose(){},async onSave(){}};
+ const initial=render(bank.IncentiveBankEditor,props);
+ assert.match(initial,/인정 매출 · 부가세 제외/);
+ assert.match(initial,/value=""/);
+ assert.doesNotMatch(initial,/반영 제외/);
+ input.rows[0].adjustments=[{id:row.id,kind:'revenue',amount:212121,note:'검토 첨부 원본 717,171원'}];
+ const edited=render(bank.IncentiveBankEditor,props);
+ assert.match(edited,/value="212121"/);
+ assert.match(edited,/반영 제외/);
+ const hidden=render(bank.IncentiveBankEditor,props,false);
+ assert.doesNotMatch(hidden,/212121|717,171|255,667|합성 매출 입금 상호|합성 은행 계좌/);
 });

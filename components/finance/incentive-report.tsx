@@ -1,19 +1,20 @@
 "use client";
 
-import {useCallback,useEffect,useMemo,useRef,useState,type FormEvent} from 'react';
+import {useCallback,useEffect,useMemo,useRef,useState,type FormEvent,type ReactNode} from 'react';
 import {Plus,RefreshCw} from 'lucide-react';
 import {Button} from '@/components/ui/button';
 import {Input} from '@/components/ui/input';
 import {Dialog,DialogContent,DialogDescription,DialogHeader,DialogTitle} from '@/components/ui/dialog';
-import {calculateIncentiveSettlement,incentiveRowSchema,type IncentiveAdjustment,type IncentivePeriod,type IncentiveRow} from '@/lib/finance/incentive-settlement';
+import {calculateIncentiveSettlement,incentiveRowSchema,type IncentiveAdjustment,type IncentiveExactAmount,type IncentivePeriod,type IncentiveRow} from '@/lib/finance/incentive-settlement';
 import {calendarMonthRange} from '@/lib/finance/transaction-calendar';
 import {addDays,today} from '@/lib/finance/format';
 import {Panel,Picker} from './common';
 import {FinancialInput,FinancialText,FinancialTextarea,FinancialValue,useFinancialVisibility} from './financial-visibility';
+import {IncentiveBankReview} from './incentive-bank-review';
 import './incentive-report.css';
 
 type Envelope={businessName:string;periods:IncentivePeriod[];version:number};
-type DisplayAmount=number|{decimal:string};
+type DisplayAmount=number|IncentiveExactAmount;
 type EditMode='adjustments';
 type Editing={period:IncentivePeriod;version:number;row?:IncentiveRow;mode?:EditMode};
 class IncentiveRequestError extends Error{
@@ -22,10 +23,8 @@ class IncentiveRequestError extends Error{
 
 function amount(value:DisplayAmount|null|undefined){
  if(value===null||value===undefined)return '자료 없음';
- const text=typeof value==='number'?String(value):value.decimal;
- const [integer,fraction='']=text.split('.');
- const significant=fraction.replace(/0+$/,'');
- return integer.replace(/\B(?=(\d{3})+(?!\d))/g,',')+(significant?`.${significant}`:'');
+ const whole=typeof value==='number'?Math.trunc(value):BigInt(value.numerator)/BigInt(value.denominator);
+ return Object.is(whole,-0)?'0':whole.toLocaleString('ko-KR');
 }
 const percent=(basisPoints:number)=>`${basisPoints/100}%`;
 const statusLabel=(status:IncentiveRow['status'])=>status==='reviewed'?'자료 검토됨':'초안';
@@ -138,7 +137,7 @@ export function IncentiveRowEditor({editing,onClose,onSaved,onAccessDenied}:{edi
  </DialogContent></Dialog>;
 }
 
-export function IncentivePeriodReport({period,onEdit}:{period:IncentivePeriod;onEdit?:(row?:IncentiveRow,mode?:EditMode)=>void}){
+export function IncentivePeriodReport({period,onEdit,bankReview}:{period:IncentivePeriod;onEdit?:(row?:IncentiveRow,mode?:EditMode)=>void;bankReview?:ReactNode}){
  const {amountsVisible}=useFinancialVisibility();
  const calculation=useMemo(()=>{try{return {result:calculateIncentiveSettlement(period),error:''};}catch{return {result:null,error:'정산 기간과 입력 자료를 확인해주세요.'};}},[period]);
  const result=calculation.result;
@@ -159,11 +158,12 @@ export function IncentivePeriodReport({period,onEdit}:{period:IncentivePeriod;on
   </div>
   <div className="incentive-coverage" role="status">
    {!result.coverage.hasData?<p>입력된 산출 자료가 없습니다. 미등록 금액을 0원으로 계산하지 않습니다.</p>:<>
-    <p>입력된 자료 {result.coverage.through??'—'}까지{result.coverage.complete?' · 기간 전체 입력':' · 일부 기간 입력'}{result.coverage.draftRowIds.length>0&&' · 초안 포함'}</p>
+    <p>{result.coverage.through?`입력된 자료 ${result.coverage.through}까지`:'기간 일부 자료를 반영했습니다.'}{result.coverage.through&&(result.coverage.complete?' · 기간 전체 입력':' · 일부 기간 입력')}{result.coverage.draftRowIds.length>0&&' · 초안 포함'}</p>
     {result.coverage.reviewedThrough&&<p>자료 검토 {result.coverage.reviewedThrough}까지</p>}
    </>}
    {result.coverage.missingRanges.length>0&&<p>미입력 기간: {result.coverage.missingRanges.map(item=>`${item.from} ~ ${item.to}`).join(' / ')}</p>}
   </div>
+  {bankReview}
   <Panel title="개인별 산출" subtitle="월 급여 기준과 개인 인센티브를 구분합니다.">
    <div className="incentive-table-scroll" role="region" tabIndex={0} aria-label="개인별 인센티브 산출표">
     <table>
@@ -218,12 +218,20 @@ export function IncentiveReportView(){
  const [data,setData]=useState<Envelope|null>(null),[loading,setLoading]=useState(true),[error,setError]=useState(''),[forbidden,setForbidden]=useState(false);
  const [periodId,setPeriodId]=useState(''),[editing,setEditing]=useState<Editing|null>(null);
  const sequence=useRef(0);
+ const denyAccess=useCallback((status:number)=>{
+  sequence.current++;setData(null);setEditing(null);setLoading(false);setForbidden(status===403);
+  setError(status===403?'인센티브 정산 자료에 접근 권한이 없습니다.':'로그인이 필요합니다.');
+ },[]);
+ const acceptBook=(result:Envelope)=>{sequence.current++;setData(result);setError('');setLoading(false);setEditing(null);};
  const load=useCallback(async(signal?:AbortSignal)=>{
   const current=++sequence.current;setLoading(true);setError('');
   try{const result=await request(undefined,signal);if(!signal?.aborted&&sequence.current===current){setData(result);setForbidden(false);}}
-  catch(cause){if(!signal?.aborted&&sequence.current===current){setError(cause instanceof Error?cause.message:'정산 자료를 불러오지 못했습니다.');if(cause instanceof IncentiveRequestError&&(cause.status===401||cause.status===403)){setForbidden(cause.status===403);setData(null);setEditing(null);}}}
+  catch(cause){if(!signal?.aborted&&sequence.current===current){
+   if(cause instanceof IncentiveRequestError&&(cause.status===401||cause.status===403))denyAccess(cause.status);
+   else setError(cause instanceof Error?cause.message:'정산 자료를 불러오지 못했습니다.');
+  }}
   finally{if(!signal?.aborted&&sequence.current===current)setLoading(false);}
- },[]);
+ },[denyAccess]);
  useEffect(()=>{
   const controller=new AbortController(),requests=sequence;
   void Promise.resolve().then(()=>{if(!controller.signal.aborted)return load(controller.signal);});
@@ -235,7 +243,15 @@ export function IncentiveReportView(){
   <Panel title={data?`${data.businessName} · 인센티브 정산`:'인센티브 정산'} action={<div className="incentive-toolbar">{period&&data&&<Picker label="정산 기간" value={period.id} onChange={setPeriodId} options={data.periods.map(item=>({value:item.id,label:item.label}))}/>}<Button type="button" variant="outline" size="sm" disabled={loading} onClick={()=>void load()}><RefreshCw size={15} className={loading?'animate-spin':''}/>자료 다시 조회</Button></div>}>
    {loading&&!data?<p role="status">정산 자료를 불러오는 중…</p>:error?<p role="alert" className="incentive-error"><FinancialText value={error}/></p>:!period?<p>{forbidden?'이 자료를 볼 수 있는 계정으로 확인해주세요.':'등록된 정산 기간이 없습니다.'}</p>:<p className="incentive-intro">계약 기준과 입력 자료를 바탕으로 계산합니다. 급여·인센티브의 지급 승인을 뜻하지 않습니다.</p>}
   </Panel>
-  {period&&data&&<IncentivePeriodReport period={period} onEdit={(row,mode)=>setEditing({period,version:data.version,row,mode})}/>}
-  {editing&&<IncentiveRowEditor editing={editing} onClose={()=>setEditing(null)} onAccessDenied={status=>{sequence.current++;setData(null);setEditing(null);setLoading(false);setForbidden(status===403);setError(status===403?'인센티브 정산 자료에 접근 권한이 없습니다.':'로그인이 필요합니다.');}} onSaved={result=>{sequence.current++;setData(result);setError('');setLoading(false);setEditing(null);}}/>}
+  {period&&data&&<IncentivePeriodReport period={period} onEdit={(row,mode)=>setEditing({period,version:data.version,row,mode})} bankReview={
+   <IncentiveBankReview key={period.id} period={period} version={data.version} onAccessDenied={denyAccess} onSave={async(version,rows)=>{
+    try{acceptBook(await request({version,periodId:period.id,rows}));}
+    catch(cause){
+     if(cause instanceof IncentiveRequestError&&(cause.status===401||cause.status===403))denyAccess(cause.status);
+     throw cause;
+    }
+   }}/>
+  }/>}
+  {editing&&<IncentiveRowEditor editing={editing} onClose={()=>setEditing(null)} onAccessDenied={denyAccess} onSaved={acceptBook}/>}
  </div>;
 }
