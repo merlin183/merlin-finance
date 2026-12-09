@@ -4,6 +4,7 @@ import test from 'node:test';
 import {PGlite} from '@electric-sql/pglite';
 
 const migration = new URL('../supabase/migrations/20261209025600_incentive_settlement_workspace.sql', import.meta.url);
+const adjustmentsMigration = new URL('../supabase/migrations/20261209033412_incentive_monthly_adjustments.sql', import.meta.url);
 const owner = '10000000-0000-4000-8000-000000000001';
 const editor = '10000000-0000-4000-8000-000000000002';
 const otherAdmin = '10000000-0000-4000-8000-000000000003';
@@ -38,6 +39,7 @@ test('정산 자료는 별도 허가된 활성 관리자만 읽고 충돌 없이
       $$;
     `);
     await db.exec(await readFile(migration, 'utf8'));
+    await db.exec(await readFile(adjustmentsMigration, 'utf8'));
     await db.query('insert into private.finance_incentive_books(owner_id,business_id,periods) values ($1,$2,$3::jsonb)',
       [owner,business,JSON.stringify([samplePeriod])]);
     await db.query('insert into private.finance_incentive_access values ($1,$2)', [owner,editor]);
@@ -71,9 +73,26 @@ test('정산 자료는 별도 허가된 활성 관리자만 읽고 충돌 없이
     assert.deepEqual(await save(secondRows,2), saved);
     await assert.rejects(() => save([firstRow]), /INCENTIVE_STALE/);
 
+    const adjustment = {id:'card-cost',kind:'cost',amount:500,note:'합성 카드 비용'};
+    const extraRevenue = {id:'sales-extra',kind:'revenue',amount:250,note:'합성 추가 매출'};
+    const adjustedRows = [{...firstRow,adjustments:[adjustment,extraRevenue]}, secondRow];
+    for (const invalid of [
+      null, [adjustment, adjustment], [{...adjustment,amount:0}], [{...adjustment,amount:-1}],
+      [{...adjustment,amount:1.2}], [{...adjustment,note:' '}], [{...adjustment,kind:'other'}],
+      Array.from({length:51},(_,i)=>({...adjustment,id:`item-${i}`})),
+    ]) {
+      await assert.rejects(() => save([{...firstRow,adjustments:invalid},secondRow],2), /INCENTIVE_INVALID_ROWS/);
+    }
+    const adjusted = await save(adjustedRows,2);
+    assert.equal(adjusted.version,3);
+    assert.deepEqual(adjusted.periods,[{...samplePeriod,rows:adjustedRows}]);
+    assert.deepEqual(await read(),adjusted);
+    assert.deepEqual(await save(adjustedRows,3),adjusted);
+    await assert.rejects(() => save(secondRows,2), /INCENTIVE_STALE/);
+
     await db.exec('reset role');
-    const {rows} = await db.query('select version, previous_rows from private.finance_incentive_revisions');
-    assert.deepEqual(rows,[{version:1,previous_rows:[firstRow]}]);
+    const {rows} = await db.query('select version, previous_rows from private.finance_incentive_revisions order by version');
+    assert.deepEqual(rows,[{version:1,previous_rows:[firstRow]},{version:2,previous_rows:secondRows}]);
     await db.query('delete from private.sample_active_admins where actor=$1',[editor]);
     await db.exec('set role authenticated');
     await assert.rejects(read,/INCENTIVE_ACCESS_REQUIRED/);

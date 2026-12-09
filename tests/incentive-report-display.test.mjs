@@ -67,3 +67,32 @@ test('원본 매출 수정은 부가세 포함 기준을 명시하고 금액 숨
  assert.doesNotMatch(hidden,/1100000|400000|912,345|678,901/);
  assert.match(hidden,/금액 표시를 켜면 수정·저장/);assert.match(hidden,/2028-01-01/);
 });
+
+test('월별 매출과 비용 총액은 각각 기준액과 추가 내역을 보여준다',()=>{
+ const input=period();
+ input.rows[0].adjustments=[
+  {id:'additional-sale',kind:'revenue',amount:125001,note:'추가 매출 근거 124,002원'},
+  {id:'additional-cost',kind:'cost',amount:278003,note:'추가 비용 근거 287,004원'},
+ ];
+ const before=JSON.stringify(input);
+ const html=render(views.IncentivePeriodReport,{period:input,onEdit(){}});
+ assert.match(html,/<summary>매출 내역<\/summary>[\s\S]*?기준 매출[\s\S]*?1,000,000[\s\S]*?125,001/);
+ assert.match(html,/<summary>비용 내역<\/summary>[\s\S]*?기준 비용[\s\S]*?400,000[\s\S]*?278,003/);
+ for(const value of ['매출 총액','비용 총액','1,125,001','678,003','매출·비용 추가'])assert.ok(html.includes(value),value);
+
+ const hidden=render(views.IncentivePeriodReport,{period:input},false);
+ for(const value of ['1,125,001','678,003','125,001','278,003','124,002','287,004'])assert.ok(!hidden.includes(value),value);
+ assert.equal(JSON.stringify(input),before);
+});
+
+test('추가 입력창은 별도 필드와 기존 추가 내역을 표시하고 원본 수정 필드를 열지 않는다',()=>{
+ const input=period(),row=input.rows[0];
+ row.adjustments=[{id:'existing-cost',kind:'cost',amount:278003,note:'기존 추가 산출 근거 287,004원'}];
+ const props={editing:{period:input,version:3,row,mode:'adjustments'},onClose(){},onSaved(){}};
+ const html=render(views.IncentiveRowEditor,props);
+ for(const value of ['매출·비용 추가','추가 매출 · 부가세 제외','추가 비용 · 원','추가 내역 메모','이미 반영된 추가 금액','278,003'])assert.ok(html.includes(value),value);
+ assert.doesNotMatch(html,/부가세 포함 원본 매출|value="1100000"/);
+ const hidden=render(views.IncentiveRowEditor,props,false);
+ assert.doesNotMatch(hidden,/278,003|287,004/);
+ assert.match(hidden,/금액 표시를 켜면 수정·저장/);
+});

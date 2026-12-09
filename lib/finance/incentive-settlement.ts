@@ -51,6 +51,13 @@ const identitySchema=z.string().trim().min(1).max(80);
 const bpsSchema=z.number().int().min(0).max(10000);
 const moneySchema=z.number().int().min(0).max(9999999999999);
 const revenueSchema=z.string().max(32).refine(validDecimal,'매출은 처리 가능한 범위의 소수점 6자리 이내 숫자 문자열이어야 합니다.');
+const adjustmentSchema=z.object({
+ id:identitySchema,
+ kind:z.enum(['revenue','cost']),
+ amount:moneySchema.min(1),
+ note:z.string().trim().min(1).max(500),
+}).strict();
+export type IncentiveAdjustment=z.infer<typeof adjustmentSchema>;
 
 /** A supplied zero is a real source value; an absent interval is missing data. */
 export const incentiveRowSchema=z.object({
@@ -65,9 +72,17 @@ export const incentiveRowSchema=z.object({
  // When provided, revenue holds the original gross amount. Its exact net
  // fraction is gross*10000/(10000+vatBps), without a rounded intermediate.
  revenueBasis:z.object({kind:z.literal('gross-vat-inclusive'),vatBps:bpsSchema}).strict().optional(),
+ adjustments:z.array(adjustmentSchema).max(50).optional(),
 }).strict().superRefine((row,context)=>{
  if(parseFinanceDate(row.from)&&parseFinanceDate(row.to)&&row.from>row.to){
   context.addIssue({code:z.ZodIssueCode.custom,path:['to'],message:'종료일은 시작일 이후여야 합니다.'});
+ }
+ const ids=new Set<string>();
+ for(const [index,adjustment] of (row.adjustments??[]).entries()){
+  if(ids.has(adjustment.id)){
+   context.addIssue({code:z.ZodIssueCode.custom,path:['adjustments',index,'id'],message:'중복된 추가 내역 식별자입니다.'});
+  }
+  ids.add(adjustment.id);
  }
 });
 export type IncentiveRow=z.infer<typeof incentiveRowSchema>;
@@ -88,13 +103,23 @@ const periodFields=z.object({
 }).strict();
 export type IncentivePeriod=z.infer<typeof periodFields>;
 
-function rowRevenue(row:IncentiveRow):Fraction{
- const revenue=decimalFraction(row.revenue);
- return row.revenueBasis?multiply(revenue,BPS,BPS+BigInt(row.revenueBasis.vatBps)):revenue;
+function rowAmounts(row:IncentiveRow){
+ const originalRevenue=decimalFraction(row.revenue);
+ const netRevenue=row.revenueBasis?multiply(originalRevenue,BPS,BPS+BigInt(row.revenueBasis.vatBps)):originalRevenue;
+ let addedRevenue=ZERO,costs=BigInt(row.eligibleCosts);
+ for(const adjustment of row.adjustments??[]){
+  if(adjustment.kind==='revenue')addedRevenue+=BigInt(adjustment.amount);
+  else costs+=BigInt(adjustment.amount);
+ }
+ return {revenue:add(netRevenue,fraction(addedRevenue)),baseRevenue:netRevenue,costs};
 }
 function financials(period:IncentivePeriod){
- const revenue=period.rows.reduce((sum,row)=>add(sum,rowRevenue(row)),fraction(ZERO));
- const costs=period.rows.reduce((sum,row)=>sum+BigInt(row.eligibleCosts),ZERO);
+ let revenue=fraction(ZERO),costs=ZERO;
+ for(const row of period.rows){
+  const amounts=rowAmounts(row);
+  revenue=add(revenue,amounts.revenue);
+  costs+=amounts.costs;
+ }
  const profit=add(revenue,fraction(-costs));
  const distributableBase=profit.numerator>ZERO?multiply(profit,BigInt(period.basisBps),BPS):fraction(ZERO);
  const personal=period.people.map(person=>roundHalfUp(multiply(distributableBase,BigInt(person.personalBps),BPS)));
@@ -131,6 +156,7 @@ export const incentivePeriodSchema=periodFields.superRefine((period,context)=>{
  const arithmeticValid=Number.isSafeInteger(period.basisBps)&&Number.isSafeInteger(period.teamBps)
   &&period.people.every(person=>Number.isSafeInteger(person.personalBps))
   &&period.rows.every(row=>validDecimal(row.revenue)&&Number.isSafeInteger(row.eligibleCosts)
+   &&(row.adjustments??[]).every(adjustment=>Number.isSafeInteger(adjustment.amount))
    &&(!row.revenueBasis||Number.isSafeInteger(row.revenueBasis.vatBps)&&row.revenueBasis.vatBps>=0));
  if(arithmeticValid){
   const totals=financials(period);
@@ -175,7 +201,9 @@ export type IncentiveSettlementResult={
  totals:{revenue:IncentiveExactAmount|null;eligibleCosts:number|null;profit:IncentiveExactAmount|null;
   distributableBase:IncentiveExactAmount|null;personalTotal:number|null;teamPoolAmount:number|null;totalAllocation:number|null};
  people:{id:string;label:string;personalBps:number;monthlySalary?:number;personalAmount:number|null;teamAmount:null;totalAmount:number|null}[];
- rows:{id:string;from:string;to:string;revenue:IncentiveExactAmount;eligibleCosts:number;profit:IncentiveExactAmount;status:IncentiveRow['status'];source:string;note:string}[];
+ rows:{id:string;from:string;to:string;revenue:IncentiveExactAmount;eligibleCosts:number;
+  baseRevenue:IncentiveExactAmount;baseEligibleCosts:number;profit:IncentiveExactAmount;
+  status:IncentiveRow['status'];source:string;note:string;adjustments:IncentiveAdjustment[]}[];
 };
 
 /** Management preview only. Uses the full selected period's Q=R-E, including
@@ -202,9 +230,11 @@ export function calculateIncentiveSettlement(input:IncentivePeriod):IncentiveSet
    teamAmount:null,totalAmount:hasData?checkedMoney(totals.personal[index]):null,
   })),
   rows:[...period.rows].sort((left,right)=>left.from.localeCompare(right.from)).map(row=>{
-   const revenue=rowRevenue(row);
-   return {id:row.id,from:row.from,to:row.to,revenue:exactAmount(revenue),eligibleCosts:row.eligibleCosts,
-    profit:exactAmount(add(revenue,fraction(-BigInt(row.eligibleCosts)))),status:row.status,source:row.source,note:row.note};
+   const {revenue,baseRevenue,costs}=rowAmounts(row);
+   return {id:row.id,from:row.from,to:row.to,revenue:exactAmount(revenue),eligibleCosts:checkedMoney(costs),
+    baseRevenue:exactAmount(baseRevenue),baseEligibleCosts:row.eligibleCosts,
+    profit:exactAmount(add(revenue,fraction(-costs))),status:row.status,source:row.source,note:row.note,
+    adjustments:row.adjustments??[]};
   }),
  };
 }

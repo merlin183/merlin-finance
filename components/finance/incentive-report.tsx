@@ -5,7 +5,7 @@ import {Plus,RefreshCw} from 'lucide-react';
 import {Button} from '@/components/ui/button';
 import {Input} from '@/components/ui/input';
 import {Dialog,DialogContent,DialogDescription,DialogHeader,DialogTitle} from '@/components/ui/dialog';
-import {calculateIncentiveSettlement,incentiveRowSchema,type IncentivePeriod,type IncentiveRow} from '@/lib/finance/incentive-settlement';
+import {calculateIncentiveSettlement,incentiveRowSchema,type IncentiveAdjustment,type IncentivePeriod,type IncentiveRow} from '@/lib/finance/incentive-settlement';
 import {calendarMonthRange} from '@/lib/finance/transaction-calendar';
 import {addDays,today} from '@/lib/finance/format';
 import {Panel,Picker} from './common';
@@ -13,12 +13,14 @@ import {FinancialInput,FinancialText,FinancialTextarea,FinancialValue,useFinanci
 import './incentive-report.css';
 
 type Envelope={businessName:string;periods:IncentivePeriod[];version:number};
-type Editing={period:IncentivePeriod;version:number;row?:IncentiveRow};
+type DisplayAmount=number|{decimal:string};
+type EditMode='adjustments';
+type Editing={period:IncentivePeriod;version:number;row?:IncentiveRow;mode?:EditMode};
 class IncentiveRequestError extends Error{
  constructor(message:string,readonly status:number){super(message);}
 }
 
-function amount(value:number|{decimal:string}|null|undefined){
+function amount(value:DisplayAmount|null|undefined){
  if(value===null||value===undefined)return '자료 없음';
  const text=typeof value==='number'?String(value):value.decimal;
  const [integer,fraction='']=text.split('.');
@@ -27,6 +29,28 @@ function amount(value:number|{decimal:string}|null|undefined){
 }
 const percent=(basisPoints:number)=>`${basisPoints/100}%`;
 const statusLabel=(status:IncentiveRow['status'])=>status==='reviewed'?'자료 검토됨':'초안';
+
+function AdjustmentList({items}:{items:IncentiveAdjustment[]}){
+ return <ul className="incentive-adjustment-list">
+  {items.map(item=><li key={item.id}>
+   <div><span>{item.kind==='revenue'?'추가 매출':'추가 비용'}</span><strong><FinancialValue value={amount(item.amount)}/>원</strong></div>
+   {item.note&&<p><FinancialText value={item.note}/></p>}
+  </li>)}
+ </ul>;
+}
+
+function MonthlyAmount({kind,total,base,items}:{kind:IncentiveAdjustment['kind'];total:DisplayAmount;base:DisplayAmount;items:IncentiveAdjustment[]}){
+ const label=kind==='revenue'?'매출':'비용';
+ const additions=items.filter(item=>item.kind===kind);
+ return <div className="incentive-monthly-amount">
+  <div className="incentive-monthly-total"><span className="incentive-mobile-label">{label} 총액</span><strong><FinancialValue value={amount(total)}/></strong></div>
+  {additions.length>0&&<details>
+   <summary>{label} 내역</summary>
+   <div className="incentive-monthly-base"><span>기준 {label}</span><strong><FinancialValue value={amount(base)}/>원</strong></div>
+   <AdjustmentList items={additions}/>
+  </details>}
+ </div>;
+}
 
 async function request(body?:{version:number;periodId:string;rows:IncentiveRow[]},signal?:AbortSignal):Promise<Envelope>{
  const response=await fetch('/api/incentive-settlement',{method:body?'POST':'GET',cache:'no-store',signal,...(body?{headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})});
@@ -41,7 +65,8 @@ async function request(body?:{version:number;periodId:string;rows:IncentiveRow[]
 
 export function IncentiveRowEditor({editing,onClose,onSaved,onAccessDenied}:{editing:Editing;onClose:()=>void;onSaved:(result:Envelope)=>void;onAccessDenied?:(status:number)=>void}){
  const {amountsVisible}=useFinancialVisibility();
- const {period,row,version}=editing;
+ const {period,row,version,mode}=editing;
+ const addOnly=row!==undefined&&mode==='adjustments';
  const nextFrom=period.rows.length?addDays([...period.rows].sort((a,b)=>a.to.localeCompare(b.to)).at(-1)!.to,1):period.from;
  const maxDate=period.to<today()?period.to:today();
  const defaultFrom=nextFrom<=maxDate?nextFrom:period.from;
@@ -50,17 +75,26 @@ export function IncentiveRowEditor({editing,onClose,onSaved,onAccessDenied}:{edi
  const [revenue,setRevenue]=useState(row?.revenue??''),[costs,setCosts]=useState(row?String(row.eligibleCosts):'');
  const [status,setStatus]=useState<IncentiveRow['status']>(row?.status??'draft');
  const [source,setSource]=useState(row?.source??''),[note,setNote]=useState(row?.note??'');
+ const [extraRevenue,setExtraRevenue]=useState(''),[extraCost,setExtraCost]=useState(''),[extraNote,setExtraNote]=useState('');
  const [saving,setSaving]=useState(false),[error,setError]=useState(''),[conflict,setConflict]=useState(false);
  const busy=useRef(false),alive=useRef(true);
  useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
  const gross=row?.revenueBasis?.kind==='gross-vat-inclusive';
- const draft={...row,id:row?.id??'new',from,to,revenue,eligibleCosts:Number(costs),status,source:source.trim(),note:note.trim()};
+ const draft:IncentiveRow=addOnly?row:{...row,id:row?.id??'new',from,to,revenue,eligibleCosts:Number(costs),status,source:source.trim(),note:note.trim()};
+ const previousAdjustments=row?.adjustments??[];
+ const addFields=[{kind:'revenue' as const,raw:extraRevenue.trim()},{kind:'cost' as const,raw:extraCost.trim()}].filter(item=>item.raw.length>0);
+ const hasRoom=previousAdjustments.length+Math.max(1,addFields.length)<=50;
+ const validAdjustments=addFields.length>0&&hasRoom&&addFields.every(item=>/^[1-9]\d{0,12}$/.test(item.raw));
  const overlaps=period.rows.some(item=>item.id!==row?.id&&item.from<=to&&item.to>=from);
- const valid=from>=period.from&&to<=maxDate&&!overlaps&&/^\d+$/.test(costs)&&incentiveRowSchema.safeParse(draft).success;
+ const valid=(addOnly?validAdjustments:from>=period.from&&to<=maxDate&&!overlaps&&/^\d+$/.test(costs))&&incentiveRowSchema.safeParse(draft).success;
  async function save(event:FormEvent){
   event.preventDefault();if(!valid||busy.current||!amountsVisible||conflict)return;
-  busy.current=true;setSaving(true);setError('');
   const updated:IncentiveRow={...draft,id:row?.id??crypto.randomUUID()};
+  if(addOnly){
+   updated.adjustments=[...previousAdjustments,...addFields.map(({kind,raw})=>({id:crypto.randomUUID(),kind,amount:Number(raw),note:extraNote.trim()}))];
+  }
+  if(!incentiveRowSchema.safeParse(updated).success){setError('입력 금액과 추가 내역의 메모를 확인해주세요.');return;}
+  busy.current=true;setSaving(true);setError('');
   const rows=row?period.rows.map(item=>item.id===row.id?updated:item):[...period.rows,updated];
   try{const result=await request({version,periodId:period.id,rows});if(alive.current)onSaved(result);}
   catch(cause){if(alive.current){
@@ -71,9 +105,24 @@ export function IncentiveRowEditor({editing,onClose,onSaved,onAccessDenied}:{edi
   finally{busy.current=false;if(alive.current)setSaving(false);}
  }
  return <Dialog open onOpenChange={open=>{if(!open&&!busy.current)onClose();}}><DialogContent className="incentive-editor" onEscapeKeyDown={event=>{if(saving)event.preventDefault();}} onInteractOutside={event=>{if(saving)event.preventDefault();}}>
-  <DialogHeader><DialogTitle>{row?'월별 내역 수정':'월별 내역 추가'}</DialogTitle><DialogDescription>매출과 인정 비용의 근거를 기록합니다. 계약 비율·급여 기준은 변경하지 않습니다.</DialogDescription></DialogHeader>
+  <DialogHeader>
+   <DialogTitle>{addOnly?'매출·비용 추가':row?'월별 내역 수정':'월별 내역 추가'}</DialogTitle>
+   <DialogDescription>{addOnly?<><time dateTime={row.from}>{row.from}</time> ~ <time dateTime={row.to}>{row.to}</time> 정산에 금액을 더합니다.</>:'매출과 인정 비용의 근거를 기록합니다.'}</DialogDescription>
+  </DialogHeader>
   <form onSubmit={event=>void save(event)}>
-   <fieldset disabled={saving}>
+   {addOnly?<fieldset disabled={saving}>
+    <div className="incentive-editor-dates">
+     <label>추가 매출 · 부가세 제외<FinancialInput aria-describedby="incentive-adjustment-guide" inputMode="numeric" value={extraRevenue} onChange={event=>setExtraRevenue(event.target.value)}/></label>
+     <label>추가 비용 · 원<FinancialInput aria-describedby="incentive-adjustment-guide" inputMode="numeric" value={extraCost} onChange={event=>setExtraCost(event.target.value)}/></label>
+    </div>
+    <p id="incentive-adjustment-guide" className="incentive-editor-help">추가할 금액을 원 단위 양수로 입력하세요.</p>
+    <label>추가 내역 메모<FinancialTextarea value={extraNote} onChange={event=>setExtraNote(event.target.value)} maxLength={500} rows={2}/></label>
+    {!hasRoom&&<p className="incentive-error" role="status">이 기간에는 추가 내역을 최대 50건까지 저장할 수 있습니다.</p>}
+    {previousAdjustments.length>0&&<section className="incentive-existing-adjustments">
+     <h3>이미 반영된 추가 금액</h3>
+     <AdjustmentList items={previousAdjustments}/>
+    </section>}
+   </fieldset>:<fieldset disabled={saving}>
     <div className="incentive-editor-dates"><label>시작일<Input type="date" aria-label="정산 내역 시작일" min={period.from} max={maxDate} value={from} onChange={event=>setFrom(event.target.value)}/></label><label>종료일<Input type="date" aria-label="정산 내역 종료일" min={period.from} max={maxDate} value={to} onChange={event=>setTo(event.target.value)}/></label></div>
     <label>{gross?'매출 원본 · 부가세 포함':'R 귀속 매출 · 부가세 제외'}<FinancialInput aria-label={gross?'부가세 포함 원본 매출':'부가세 제외 귀속 매출'} inputMode="decimal" value={revenue} onChange={event=>setRevenue(event.target.value)}/></label>
     {gross&&<p className="incentive-editor-help">기존 원본의 부가세 포함 기준을 유지합니다. 산출 시 <FinancialValue value={percent(row!.revenueBasis!.vatBps)}/> 부가세를 분리합니다.</p>}
@@ -81,7 +130,7 @@ export function IncentiveRowEditor({editing,onClose,onSaved,onAccessDenied}:{edi
     <label>자료 확인 상태<select aria-label="자료 확인 상태" value={status} onChange={event=>setStatus(event.target.value as IncentiveRow['status'])}><option value="draft">초안</option><option value="reviewed">자료 검토됨</option></select></label>
     <label>자료 출처<FinancialTextarea aria-label="정산 자료 출처" value={source} onChange={event=>setSource(event.target.value)} maxLength={500} rows={2}/></label>
     <label>누락·확인 사항<FinancialTextarea aria-label="정산 누락 및 확인 사항" value={note} onChange={event=>setNote(event.target.value)} maxLength={2000} rows={3}/></label>
-   </fieldset>
+   </fieldset>}
    {error&&<p className="incentive-error" role="alert"><FinancialText value={error}/></p>}
    {!amountsVisible&&<p className="incentive-editor-help">금액 표시를 켜면 수정·저장할 수 있습니다.</p>}
    <div className="incentive-editor-actions"><Button type="button" variant="outline" disabled={saving} onClick={onClose}>닫기</Button><Button type="submit" disabled={!valid||saving||conflict||!amountsVisible}>{saving?'저장 중…':'내역 저장'}</Button></div>
@@ -89,12 +138,13 @@ export function IncentiveRowEditor({editing,onClose,onSaved,onAccessDenied}:{edi
  </DialogContent></Dialog>;
 }
 
-export function IncentivePeriodReport({period,onEdit}:{period:IncentivePeriod;onEdit?:(row?:IncentiveRow)=>void}){
+export function IncentivePeriodReport({period,onEdit}:{period:IncentivePeriod;onEdit?:(row?:IncentiveRow,mode?:EditMode)=>void}){
  const {amountsVisible}=useFinancialVisibility();
  const calculation=useMemo(()=>{try{return {result:calculateIncentiveSettlement(period),error:''};}catch{return {result:null,error:'정산 기간과 입력 자료를 확인해주세요.'};}},[period]);
  const result=calculation.result;
  if(!result)return <p className="incentive-error" role="alert">{calculation.error}</p>;
- const cards=[{key:'R',label:'귀속 매출',value:result.totals.revenue,note:'부가세 제외'},{key:'E',label:'인정 비용',value:result.totals.eligibleCosts,note:'입력한 인정 비용'},{key:'Q',label:'차감 후 이익',value:result.totals.profit,note:'R − E'},{key:'P',label:'배분 기준액',value:result.totals.distributableBase,note:null}];
+ const cards=[{key:'R',label:'매출 총액',value:result.totals.revenue,note:'귀속 매출 · 부가세 제외'},{key:'E',label:'비용 총액',value:result.totals.eligibleCosts,note:'인정 비용'},{key:'Q',label:'차감 후 이익',value:result.totals.profit,note:'R − E'},{key:'P',label:'배분 기준액',value:result.totals.distributableBase,note:null}];
+ const sourceById=new Map(period.rows.map(row=>[row.id,row]));
  return <>
   <div className="incentive-period-heading">
    <p><time dateTime={period.from}>{period.from}</time> ~ <time dateTime={period.to}>{period.to}</time><span>지급 기준일 {period.paymentDueDate}</span></p>
@@ -134,24 +184,29 @@ export function IncentivePeriodReport({period,onEdit}:{period:IncentivePeriod;on
    </div>
   </Panel>
   <Panel title="월별 산출 내역" action={onEdit?<Button type="button" size="sm" disabled={!amountsVisible} onClick={()=>onEdit()}><Plus size={15}/>월별 내역 추가</Button>:undefined}>
-   <div className="incentive-table-scroll" role="region" tabIndex={0} aria-label="월별 정산 근거 내역">
+   <div className="incentive-table-scroll incentive-monthly-table" role="region" tabIndex={0} aria-label="월별 정산 근거 내역">
     <table>
-     <thead><tr><th scope="col">귀속 기간</th><th scope="col">R 매출</th><th scope="col">E 인정 비용</th><th scope="col">Q 이익</th><th scope="col">자료 상태·근거</th>{onEdit&&<th scope="col">수정</th>}</tr></thead>
+     <thead><tr><th scope="col">귀속 기간</th><th scope="col">매출 총액</th><th scope="col">비용 총액</th><th scope="col">Q 이익</th><th scope="col">자료 상태·근거</th>{onEdit&&<th scope="col">내역 관리</th>}</tr></thead>
      <tbody>{result.rows.length?result.rows.map(row=><tr key={row.id}>
       <th scope="row"><time dateTime={row.from}>{row.from}</time><small>~ {row.to}</small></th>
-      <td><FinancialValue value={amount(row.revenue)}/></td>
-      <td><FinancialValue value={amount(row.eligibleCosts)}/></td>
-      <td><FinancialValue value={amount(row.profit)}/></td>
+      <td><MonthlyAmount kind="revenue" total={row.revenue} base={row.baseRevenue} items={row.adjustments}/></td>
+      <td><MonthlyAmount kind="cost" total={row.eligibleCosts} base={row.baseEligibleCosts} items={row.adjustments}/></td>
+      <td><div className="incentive-monthly-total"><span className="incentive-mobile-label">차감 후 이익</span><FinancialValue value={amount(row.profit)}/></div></td>
       <td className="incentive-source-cell">
        <span className={row.status==='draft'?'incentive-status-draft':'incentive-status-reviewed'}>{statusLabel(row.status)}</span>
        <details>
         <summary>출처·확인 사항</summary>
         <p><FinancialText value={row.source}/></p>
         {row.note&&<p><FinancialText value={row.note}/></p>}
-        {period.rows.find(item=>item.id===row.id)?.revenueBasis&&<p>부가세 포함 원본에서 분리한 매출입니다.</p>}
+        {sourceById.get(row.id)?.revenueBasis&&<p>부가세 포함 원본에서 분리한 매출입니다.</p>}
        </details>
       </td>
-      {onEdit&&<td><Button type="button" variant="outline" size="sm" disabled={!amountsVisible} onClick={()=>onEdit(period.rows.find(item=>item.id===row.id))}>수정</Button></td>}
+      {onEdit&&<td>
+       <div className="incentive-row-actions">
+        <Button type="button" variant="outline" size="sm" disabled={!amountsVisible} onClick={()=>onEdit(sourceById.get(row.id),'adjustments')}><Plus size={14}/>매출·비용 추가</Button>
+        <Button type="button" variant="ghost" size="sm" disabled={!amountsVisible} onClick={()=>onEdit(sourceById.get(row.id))}>수정</Button>
+       </div>
+      </td>}
      </tr>):<tr><td colSpan={onEdit?6:5}>등록된 내역이 없습니다.</td></tr>}</tbody>
     </table>
    </div>
@@ -180,7 +235,7 @@ export function IncentiveReportView(){
   <Panel title={data?`${data.businessName} · 인센티브 정산`:'인센티브 정산'} action={<div className="incentive-toolbar">{period&&data&&<Picker label="정산 기간" value={period.id} onChange={setPeriodId} options={data.periods.map(item=>({value:item.id,label:item.label}))}/>}<Button type="button" variant="outline" size="sm" disabled={loading} onClick={()=>void load()}><RefreshCw size={15} className={loading?'animate-spin':''}/>자료 다시 조회</Button></div>}>
    {loading&&!data?<p role="status">정산 자료를 불러오는 중…</p>:error?<p role="alert" className="incentive-error"><FinancialText value={error}/></p>:!period?<p>{forbidden?'이 자료를 볼 수 있는 계정으로 확인해주세요.':'등록된 정산 기간이 없습니다.'}</p>:<p className="incentive-intro">계약 기준과 입력 자료를 바탕으로 계산합니다. 급여·인센티브의 지급 승인을 뜻하지 않습니다.</p>}
   </Panel>
-  {period&&data&&<IncentivePeriodReport period={period} onEdit={row=>setEditing({period,version:data.version,row})}/>}
+  {period&&data&&<IncentivePeriodReport period={period} onEdit={(row,mode)=>setEditing({period,version:data.version,row,mode})}/>}
   {editing&&<IncentiveRowEditor editing={editing} onClose={()=>setEditing(null)} onAccessDenied={status=>{sequence.current++;setData(null);setEditing(null);setLoading(false);setForbidden(status===403);setError(status===403?'인센티브 정산 자료에 접근 권한이 없습니다.':'로그인이 필요합니다.');}} onSaved={result=>{sequence.current++;setData(result);setError('');setLoading(false);setEditing(null);}}/>}
  </div>;
 }

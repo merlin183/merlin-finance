@@ -69,6 +69,48 @@ test('부가세 포함 원본은 지정된 비율로 정확히 나누며 반복 
  assert.equal(alreadyNet.totals.revenue?.decimal,'12');
 });
 
+test('월별 추가 비용과 부가세 제외 추가 매출은 원본을 유지하면서 계약기간 손익에 한 번씩 합산한다',()=>{
+ const first=sourceRow({
+  revenue:'1',eligibleCosts:50,revenueBasis:{kind:'gross-vat-inclusive',vatBps:1000},
+  adjustments:[{id:'extra-revenue',kind:'revenue',amount:100,note:'추가 매출 근거'},{id:'extra-cost',kind:'cost',amount:12,note:'추가 비용 근거'}],
+ });
+ const second=sourceRow({
+  id:'next-source',from:'2028-02-01',to:'2028-02-29',revenue:'100',eligibleCosts:120,
+  adjustments:[{id:'another-cost',kind:'cost',amount:20,note:'당월 추가 비용'}],
+ });
+ const input=freeze(period({rows:[first,second]}));
+ const before=JSON.stringify(input),result=calculateIncentiveSettlement(input);
+ assert.deepEqual(result.rows[0].revenue,{numerator:'1110',denominator:'11',decimal:'100.909091'});
+ assert.deepEqual(result.rows[0].baseRevenue,{numerator:'10',denominator:'11',decimal:'0.909091'});
+ assert.deepEqual(result.rows.map(row=>row.eligibleCosts),[62,140]);
+ assert.deepEqual(result.rows.map(row=>row.baseEligibleCosts),[50,120]);
+ assert.deepEqual(result.rows.map(row=>row.profit.decimal),['38.909091','-40']);
+ assert.deepEqual(result.rows.map(row=>row.adjustments),[first.adjustments,second.adjustments]);
+ assert.equal(result.totals.revenue?.decimal,'200.909091');
+ assert.equal(result.totals.eligibleCosts,202);
+ assert.equal(result.totals.profit?.decimal,'-1.090909');
+ assert.equal(result.totals.distributableBase?.decimal,'0');
+ assert.equal(result.totals.personalTotal,0);assert.equal(result.totals.teamPoolAmount,0);
+ assert.equal(result.totals.totalAllocation,0);assert.ok(result.people.every(person=>person.personalAmount===0));
+ assert.equal(JSON.stringify(input),before);
+ assert.deepEqual(calculateIncentiveSettlement(period()).rows[0].adjustments,[]);
+});
+
+test('추가 항목은 0원 이하·소수·한도 초과·중복 식별자·근거 누락을 거부한다',()=>{
+ const extra={id:'extra',kind:'cost',amount:20,note:'근거'} as const;
+ assert.equal(incentiveRowSchema.safeParse({...sourceRow(),adjustments:[extra]}).success,true);
+ for(const adjustments of [
+  null,[{...extra,amount:0}],[{...extra,amount:-1}],[{...extra,amount:0.5}],
+  [{...extra,amount:10000000000000}],[{...extra,note:' '}],[{...extra,note:'x'.repeat(501)}],
+  [{...extra,id:'x'.repeat(81)}],[{...extra,kind:'other'}],[{...extra,unknown:true}],
+  [extra,{...extra,id:' extra '}],Array.from({length:51},(_,i)=>({...extra,id:String(i)})),
+ ]){
+  const row={...sourceRow(),adjustments};
+  assert.equal(incentiveRowSchema.safeParse(row).success,false,JSON.stringify(adjustments));
+  assert.equal(incentivePeriodSchema.safeParse({...period(),rows:[row]}).success,false);
+ }
+});
+
 test('개인과 팀 반올림은 별도이며 팀 재원을 인원수로 나누거나 급여를 다시 비용·지급액에 더하지 않는다',()=>{
  const result=calculateIncentiveSettlement(period({basisBps:10000,teamBps:5000,
   people:[{id:'single',label:'합성 대상',personalBps:5000,monthlySalary:3500}],
