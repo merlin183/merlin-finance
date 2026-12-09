@@ -1,4 +1,4 @@
-export const financeViews=['consolidated','cash-utilization','monthly-report','transactions','classification','upload','settings'] as const;
+export const financeViews=['consolidated','cash-utilization','monthly-report','incentive-settlement','transactions','classification','upload','settings'] as const;
 export const settingsSections=['businesses','rules','aliases','recurring','admins','account'] as const;
 
 export function financeView(pathname:string){
