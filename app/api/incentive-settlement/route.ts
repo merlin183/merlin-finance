@@ -1,6 +1,7 @@
 import {z} from 'zod';
 import {assertSameOrigin, authenticated} from '@/lib/supabase/server';
 import {incentivePeriodSchema, incentiveRowSchema} from '@/lib/finance/incentive-settlement';
+import {attachIncentiveBreakdowns} from '@/lib/finance/incentive-breakdown-source';
 
 const headers = {'Cache-Control': 'private, no-store'};
 const requestLimit = 256 * 1024;
@@ -38,10 +39,11 @@ function unexpected(error: unknown) {
   return failure('인센티브 정산 자료를 처리하지 못했습니다.', 503);
 }
 
-function report(data: unknown) {
+function report(data: unknown, ownerId: string) {
   const parsed = reportedBook.safeParse(data);
   if (!parsed.success) return failure('저장된 정산 자료의 형식을 확인해 주세요.', 503);
-  return Response.json(parsed.data, {headers});
+  const book = attachIncentiveBreakdowns(parsed.data, ownerId, process.env.FINANCE_INCENTIVE_MONTHLY_BREAKDOWNS);
+  return Response.json(book, {headers});
 }
 
 async function readBoundedBody(request: Request): Promise<string | null> {
@@ -68,9 +70,9 @@ async function readBoundedBody(request: Request): Promise<string | null> {
 
 export async function GET() {
   try {
-    const {db} = await authenticated();
+    const {db, ownerId} = await authenticated();
     const {data, error} = await db.rpc('fd_incentive_settlement_read');
-    return error ? databaseFailure(error) : report(data);
+    return error ? databaseFailure(error) : report(data, ownerId);
   } catch (error) {
     return unexpected(error);
   }
@@ -83,7 +85,7 @@ export async function POST(request: Request) {
     return failure('허용되지 않은 요청입니다.', 403);
   }
   try {
-    const {db} = await authenticated();
+    const {db, ownerId} = await authenticated();
     const {data: current, error: readError} = await db.rpc('fd_incentive_settlement_read');
     if (readError) return databaseFailure(readError);
     const book = reportedBook.safeParse(current);
@@ -106,10 +108,15 @@ export async function POST(request: Request) {
     if (!target || !incentivePeriodSchema.safeParse({...target, rows}).success) {
       return databaseFailure({message: 'INCENTIVE_INVALID_ROWS'});
     }
-    const {data, error} = await db.rpc('fd_incentive_settlement_save', {
-      p_period_id: periodId, p_rows: rows, p_version: version,
+    const storedRows = rows.map(row => {
+      const storedRow = {...row};
+      delete storedRow.breakdown;
+      return storedRow;
     });
-    return error ? databaseFailure(error) : report(data);
+    const {data, error} = await db.rpc('fd_incentive_settlement_save', {
+      p_period_id: periodId, p_rows: storedRows, p_version: version,
+    });
+    return error ? databaseFailure(error) : report(data, ownerId);
   } catch (error) {
     return unexpected(error);
   }

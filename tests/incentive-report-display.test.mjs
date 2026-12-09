@@ -2,23 +2,30 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import Module from 'node:module';
-import {createElement as h} from 'react';
+import {Children,createElement as h} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {register} from 'tsx/cjs/api';
 
 const require=createRequire(import.meta.url),originalLoad=Module._load,previousCss=require.extensions['.css'];
 const unregister=require.extensions['.tsx']?()=>{}:register();
 const shell=({children})=>h('div',null,children);
-let views,bank,privacy,visibility;
+const trigger=({children})=>children;
+let views,bank,breakdown,settlement,privacy,visibility;
 try{
  require.extensions['.css']=()=>{};
  Module._load=function(name,parent,isMain){
-  if(name.includes('components/ui/dialog'))return {Dialog:({open,children})=>open?h('div',null,children):null,DialogContent:({children})=>h('div',{role:'dialog'},children),DialogHeader:shell,DialogTitle:({children})=>h('h2',null,children),DialogDescription:({children})=>h('p',null,children)};
+  if(name.includes('components/ui/dialog'))return {
+   Dialog:({open,children})=>h('div',null,open?children:Children.toArray(children).filter(child=>child.type===trigger)),
+   DialogTrigger:trigger,DialogContent:({children})=>h('div',{role:'dialog'},children),
+   DialogHeader:shell,DialogTitle:({children})=>h('h2',null,children),DialogDescription:({children})=>h('p',null,children),
+  };
   if(name==='next/navigation')return {useRouter:()=>({push(){}})};
   return originalLoad.call(this,name,parent,isMain);
  };
  views=require('../components/finance/incentive-report.tsx');
  bank=require('../components/finance/incentive-bank-review.tsx');
+ breakdown=require('../components/finance/incentive-month-breakdown.tsx');
+ settlement=require('../lib/finance/incentive-settlement.ts');
  privacy=require('../components/finance/financial-visibility.tsx');
  visibility=require('../lib/finance/financial-visibility.ts');
 }finally{
@@ -69,7 +76,7 @@ test('원본 매출 수정은 부가세 포함 기준을 명시하고 금액 숨
  assert.match(hidden,/금액 표시를 켜면 수정·저장/);assert.match(hidden,/2028-01-01/);
 });
 
-test('월별 매출과 비용 총액은 각각 기준액과 추가 내역을 보여준다',()=>{
+test('월별 총액에는 매출과 비용 상세 버튼을 각각 표시한다',()=>{
  const input=period();
  input.rows[0].adjustments=[
   {id:'additional-sale',kind:'revenue',amount:125001,note:'추가 매출 근거 124,002원'},
@@ -77,13 +84,59 @@ test('월별 매출과 비용 총액은 각각 기준액과 추가 내역을 보
  ];
  const before=JSON.stringify(input);
  const html=render(views.IncentivePeriodReport,{period:input,onEdit(){}});
- assert.match(html,/<summary>매출 내역<\/summary>[\s\S]*?기준 매출[\s\S]*?1,000,000[\s\S]*?125,001/);
- assert.match(html,/<summary>비용 내역<\/summary>[\s\S]*?기준 비용[\s\S]*?400,000[\s\S]*?278,003/);
- for(const value of ['매출 총액','비용 총액','1,125,001','678,003','매출·비용 추가'])assert.ok(html.includes(value),value);
+ for(const value of ['매출 총액','비용 총액','매출 내역 보기','비용 내역 보기','1,125,001','678,003','매출·비용 추가'])assert.ok(html.includes(value),value);
+ assert.doesNotMatch(html,/추가 매출 근거|추가 비용 근거/);
 
  const hidden=render(views.IncentivePeriodReport,{period:input},false);
  for(const value of ['1,125,001','678,003','125,001','278,003','124,002','287,004'])assert.ok(!hidden.includes(value),value);
  assert.equal(JSON.stringify(input),before);
+});
+
+test('월별 매출 상세는 원본·환불·부가세·구성 차이·추가 내역을 구분한다',()=>{
+ const input=period();
+ input.rows[0].breakdown={revenue:[
+  {group:'결제',label:'합성 결제 매출',amount:900000,source:'합성 결제 근거'},
+  {group:'기타',label:'합성 제휴 매출',amount:215000,source:'합성 제휴 근거'},
+  {group:'환불',label:'합성 환불',amount:-35000,source:'합성 환불 근거'},
+ ],cost:[]};
+ input.rows[0].adjustments=[{id:'extra-revenue',kind:'revenue',amount:125001,note:'직접 추가한 매출'}];
+ const row=settlement.calculateIncentiveSettlement(input).rows[0];
+ const html=render(breakdown.IncentiveMonthBreakdown,{row,kind:'revenue'});
+ for(const value of ['매출 총액','1,125,001','기준 매출','1,000,000','합성 결제 매출','합성 결제 근거','900,000','합성 제휴 매출','215,000','합성 환불','-35,000','기준액 차이','20,000','부가세 포함 원본','1,100,000','분리한 부가세','100,000','추가 매출','125,001','직접 추가한 매출']){
+  assert.ok(html.includes(value),value);
+ }
+ const hidden=render(breakdown.IncentiveMonthBreakdown,{row,kind:'revenue'},false);
+ for(const value of ['1,125,001','900,000','215,000','35,000','20,000','1,100,000','125,001','합성 결제 매출','합성 결제 근거','직접 추가한 매출']){
+  assert.ok(!hidden.includes(value),value);
+ }
+ assert.match(hidden,/기준액 차이|분리한 부가세/);
+ assert.match(hidden,/data-financial-masked="true"/);
+});
+
+test('월별 비용 상세는 계정과목 소계와 세부 근거를 펼치고 은행 추가비용을 표시한다',()=>{
+ const input=period();
+ input.rows[0].breakdown={revenue:[],cost:[
+  {group:'합성 계정 A',label:'합성 비용 가',amount:65000,source:'합성 원본 가'},
+  {group:'합성 계정 A',label:'합성 비용 나',amount:120000,source:'합성 원본 나'},
+  {group:'합성 계정 B',label:'합성 비용 다',amount:210000,source:'합성 원본 다'},
+ ]};
+ input.rows[0].adjustments=[{id:'clobe-bank:10000000-0000-4000-8000-000000000000:105',kind:'cost',amount:278003,note:'은행 근거 합성'}];
+ const row=settlement.calculateIncentiveSettlement(input).rows[0];
+ const html=render(breakdown.IncentiveMonthBreakdown,{row,kind:'cost'});
+ assert.match(html,/<summary>[\s\S]*?합성 계정 A[\s\S]*?2건[\s\S]*?185,000[\s\S]*?<\/summary>[\s\S]*?합성 비용 가[\s\S]*?합성 원본 가[\s\S]*?65,000/);
+ for(const value of ['비용 총액','678,003','기준 비용','400,000','합성 계정 B','210,000','기준액 차이','5,000','추가 비용','278,003','은행 거래 반영','은행 근거 합성'])assert.ok(html.includes(value),value);
+ const hidden=render(breakdown.IncentiveMonthBreakdown,{row,kind:'cost'},false);
+ for(const value of ['678,003','400,000','185,000','278,003','합성 계정 A','합성 비용 가','합성 원본 가','은행 근거 합성'])assert.ok(!hidden.includes(value),value);
+ assert.match(hidden,/은행 거래 반영/);
+});
+
+test('세부 자료가 없는 월은 저장된 기준액과 추가 금액만 보여준다',()=>{
+ const input=period();
+ input.rows[0].adjustments=[{id:'manual-cost',kind:'cost',amount:278003,note:'정산 비용 근거'}];
+ const row=settlement.calculateIncentiveSettlement(input).rows[0];
+ const html=render(breakdown.IncentiveMonthBreakdown,{row,kind:'cost'});
+ for(const value of ['기준 비용','400,000','기준 비용의 세부 자료가 등록되지 않았습니다','추가 비용','278,003','정산 비용 근거','678,003'])assert.ok(html.includes(value),value);
+ assert.doesNotMatch(html,/기준액 차이|분리한 부가세/);
 });
 
 test('추가 입력창은 별도 필드와 기존 추가 내역을 표시하고 원본 수정 필드를 열지 않는다',()=>{

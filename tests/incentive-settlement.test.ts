@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {attachIncentiveBreakdowns} from '../lib/finance/incentive-breakdown-source';
 import {calculateIncentiveSettlement,INCENTIVE_BANK_DRAFT_PREFIX,INCENTIVE_BANK_DRAFT_SOURCE,incentivePeriodSchema,incentiveRowSchema,type IncentivePeriod,type IncentiveRow} from '../lib/finance/incentive-settlement';
 
 const sourceRow=(patch:Partial<IncentiveRow>={}):IncentiveRow=>({
@@ -18,6 +19,28 @@ function freeze<T>(value:T):T{
  }
  return value;
 }
+
+test('비공개 월별 근거는 허가된 장부의 사업자, 기간, 행 및 날짜가 모두 일치할 때만 연결된다',()=>{
+ const ownerId='10000000-0000-4000-8000-000000000001';
+ const otherOwner='10000000-0000-4000-8000-000000000002';
+ const book=freeze({businessName:'합성 사업장',version:1,periods:[period()]});
+ const breakdown={revenue:[{group:'정산',label:'합성 정산사',amount:1000,source:'합성 근거'}],cost:[]};
+ const binding={periodId:book.periods[0].id,rowId:book.periods[0].rows[0].id,from:'2028-01-01',to:'2028-01-31',breakdown};
+ const config={ownerId,businessName:book.businessName,rows:[binding]};
+ const raw=JSON.stringify(config);
+ const attached=attachIncentiveBreakdowns(book,ownerId,raw);
+ assert.deepEqual(attached.periods[0].rows[0].breakdown,breakdown);
+ assert.equal(book.periods[0].rows[0].breakdown,undefined);
+ assert.equal(calculateIncentiveSettlement(attached.periods[0]).totals.eligibleCosts,250);
+ assert.equal(attachIncentiveBreakdowns(book,otherOwner,raw),book);
+ assert.equal(attachIncentiveBreakdowns(book,ownerId,'invalid json'),book);
+ assert.equal(attachIncentiveBreakdowns(book,ownerId,JSON.stringify({...config,rows:[binding,binding]})),book);
+ assert.equal(attachIncentiveBreakdowns(book,ownerId,JSON.stringify({...config,businessName:'다른 합성 사업장'})),book);
+ for(const changes of [{periodId:'other-period'},{rowId:'other-row'},{from:'2028-01-02'},{to:'2028-01-30'}]){
+  const unrelated=attachIncentiveBreakdowns(book,ownerId,JSON.stringify({...config,rows:[{...binding,...changes}]}));
+  assert.equal(unrelated.periods[0].rows[0].breakdown,undefined);
+ }
+});
 
 test('은행 거래만 선택한 초안은 비용에 합산하되 월 전체 기초가 입력된 것으로 보지 않는다',()=>{
  const row=sourceRow({
@@ -128,6 +151,64 @@ test('추가 항목은 0원 이하·소수·한도 초과·중복 식별자·근
   assert.equal(incentiveRowSchema.safeParse(row).success,false,JSON.stringify(adjustments));
   assert.equal(incentivePeriodSchema.safeParse({...period(),rows:[row]}).success,false);
  }
+});
+
+test('월별 구성은 환불과 부가세를 정확히 설명하며 기존 정산액과 추가 내역을 보존한다',()=>{
+ const baseline=sourceRow({
+  revenue:'100.125',eligibleCosts:50,revenueBasis:{kind:'gross-vat-inclusive',vatBps:1000},
+  adjustments:[{id:'extra-r',kind:'revenue',amount:10,note:'추가 매출'},{id:'extra-e',kind:'cost',amount:20,note:'추가 비용'}],
+ });
+ const breakdown={
+  revenue:[
+   {group:'정산처',label:'합성 정산',amount:130,source:'정산서'},
+   {group:'환불',label:'합성 환불',amount:-30,source:'환불 집계'},
+  ],
+  cost:[
+   {group:'광고',label:'합성 광고비',amount:55,source:'비용 집계'},
+   {group:'광고',label:'합성 환급',amount:-2,source:'비용 집계'},
+  ],
+ };
+ const without=calculateIncentiveSettlement(period({rows:[baseline]}));
+ const withDetail=calculateIncentiveSettlement(freeze(period({rows:[{...baseline,breakdown}]})));
+ const [line]=withDetail.rows;
+ assert.deepEqual(withDetail.totals,without.totals);
+ assert.deepEqual(withDetail.people,without.people);
+ assert.deepEqual(line.breakdown,breakdown);
+ assert.deepEqual(line.adjustments,baseline.adjustments);
+ assert.deepEqual(line.revenueBasis,baseline.revenueBasis);
+ assert.deepEqual(line.sourceRevenue,{numerator:'801',denominator:'8',decimal:'100.125'});
+ assert.deepEqual(line.vatDeduction,{numerator:'801',denominator:'88',decimal:'9.102273'});
+ assert.deepEqual(line.revenueBreakdownDifference,{numerator:'1',denominator:'8',decimal:'0.125'});
+ assert.equal(line.costBreakdownDifference,-3);
+ assert.deepEqual(withDetail,JSON.parse(JSON.stringify(withDetail)));
+});
+
+test('자료가 없는 면의 차이와 항목이 기준액에 일치하는 0원을 구분한다',()=>{
+ const result=calculateIncentiveSettlement(period({rows:[sourceRow({
+  breakdown:{revenue:[{group:'정산처',label:'합성 정산',amount:1000,source:'정산서'}],cost:[]},
+ })]}));
+ const [line]=result.rows;
+ assert.deepEqual(line.sourceRevenue,line.baseRevenue);
+ assert.equal(line.vatDeduction,null);
+ assert.equal(line.revenueBreakdownDifference?.decimal,'0');
+ assert.equal(line.costBreakdownDifference,null);
+ const [legacy]=calculateIncentiveSettlement(period()).rows;
+ assert.equal(legacy.breakdown,undefined);
+ assert.equal(legacy.revenueBreakdownDifference,null);
+ assert.equal(legacy.costBreakdownDifference,null);
+});
+
+test('월별 구성에는 출처가 있는 제한된 수의 부호 있는 원 단위 항목만 저장한다',()=>{
+ const line={group:' 정산처 ',label:' 합성 내역 ',amount:-9999999999999,source:' 정산서 '};
+ const parsed=incentiveRowSchema.parse({...sourceRow(),breakdown:{revenue:[line],cost:[]}});
+ assert.deepEqual(parsed.breakdown?.revenue,[{group:'정산처',label:'합성 내역',amount:-9999999999999,source:'정산서'}]);
+ for(const invalid of [
+  null,{revenue:[]},{revenue:[],cost:[],extra:true},
+  {revenue:Array(121).fill(line),cost:[]},
+  ...[{group:' '},{group:'x'.repeat(81)},{label:''},{label:'x'.repeat(201)},
+   {amount:0},{amount:1.2},{amount:10000000000000},{amount:-10000000000000},
+   {source:' '},{source:'x'.repeat(121)},{extra:true}].map(patch=>({cost:[{...line,...patch}],revenue:[]})),
+ ])assert.equal(incentiveRowSchema.safeParse({...sourceRow(),breakdown:invalid}).success,false,JSON.stringify(invalid));
 });
 
 test('개인과 팀 반올림은 별도이며 팀 재원을 인원수로 나누거나 급여를 다시 비용·지급액에 더하지 않는다',()=>{

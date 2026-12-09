@@ -59,6 +59,19 @@ const adjustmentSchema=z.object({
 }).strict();
 export type IncentiveAdjustment=z.infer<typeof adjustmentSchema>;
 
+const breakdownLineSchema=z.object({
+ group:z.string().trim().min(1).max(80),
+ label:z.string().trim().min(1).max(200),
+ amount:z.number().int().min(-9999999999999).max(9999999999999).refine(value=>value!==0),
+ source:z.string().trim().min(1).max(120),
+}).strict();
+export const incentiveBreakdownSchema=z.object({
+ revenue:z.array(breakdownLineSchema).max(120),
+ cost:z.array(breakdownLineSchema).max(120),
+}).strict();
+export type IncentiveBreakdownLine=z.infer<typeof breakdownLineSchema>;
+export type IncentiveBreakdown=z.infer<typeof incentiveBreakdownSchema>;
+
 /** A supplied zero is a real source value; an absent interval is missing data. */
 export const incentiveRowSchema=z.object({
  id:identitySchema,
@@ -73,6 +86,7 @@ export const incentiveRowSchema=z.object({
  // fraction is gross*10000/(10000+vatBps), without a rounded intermediate.
  revenueBasis:z.object({kind:z.literal('gross-vat-inclusive'),vatBps:bpsSchema}).strict().optional(),
  adjustments:z.array(adjustmentSchema).max(50).optional(),
+ breakdown:incentiveBreakdownSchema.optional(),
 }).strict().superRefine((row,context)=>{
  if(parseFinanceDate(row.from)&&parseFinanceDate(row.to)&&row.from>row.to){
   context.addIssue({code:z.ZodIssueCode.custom,path:['to'],message:'종료일은 시작일 이후여야 합니다.'});
@@ -113,7 +127,7 @@ function rowAmounts(row:IncentiveRow){
   if(adjustment.kind==='revenue')addedRevenue+=BigInt(adjustment.amount);
   else costs+=BigInt(adjustment.amount);
  }
- return {revenue:add(netRevenue,fraction(addedRevenue)),baseRevenue:netRevenue,costs};
+ return {revenue:add(netRevenue,fraction(addedRevenue)),baseRevenue:netRevenue,originalRevenue,costs};
 }
 function financials(period:IncentivePeriod){
  let revenue=fraction(ZERO),costs=ZERO;
@@ -210,6 +224,9 @@ export type IncentiveSettlementResult={
  people:{id:string;label:string;personalBps:number;monthlySalary?:number;personalAmount:number|null;teamAmount:null;totalAmount:number|null}[];
  rows:{id:string;from:string;to:string;revenue:IncentiveExactAmount;eligibleCosts:number;
   baseRevenue:IncentiveExactAmount;baseEligibleCosts:number;profit:IncentiveExactAmount;
+  breakdown?:IncentiveBreakdown;sourceRevenue:IncentiveExactAmount;vatDeduction:IncentiveExactAmount|null;
+  revenueBreakdownDifference:IncentiveExactAmount|null;costBreakdownDifference:number|null;
+  revenueBasis?:IncentiveRow['revenueBasis'];
   status:IncentiveRow['status'];source:string;note:string;adjustments:IncentiveAdjustment[]}[];
 };
 
@@ -237,9 +254,23 @@ export function calculateIncentiveSettlement(input:IncentivePeriod):IncentiveSet
    teamAmount:null,totalAmount:hasData?checkedMoney(totals.personal[index]):null,
   })),
   rows:[...period.rows].sort((left,right)=>left.from.localeCompare(right.from)).map(row=>{
-   const {revenue,baseRevenue,costs}=rowAmounts(row);
+   const {revenue,baseRevenue,originalRevenue,costs}=rowAmounts(row);
+   const revenueLines=row.breakdown?.revenue??[];
+   const costLines=row.breakdown?.cost??[];
+   // The itemized source explains the stored baseline. It never adds a second charge.
+   const revenueBreakdownDifference=revenueLines.length
+    ?exactAmount(add(originalRevenue,fraction(-revenueLines.reduce((sum,line)=>sum+BigInt(line.amount),ZERO))))
+    :null;
+   const costBreakdownDifference=costLines.length
+    ?row.eligibleCosts-costLines.reduce((sum,line)=>sum+line.amount,0)
+    :null;
    return {id:row.id,from:row.from,to:row.to,revenue:exactAmount(revenue),eligibleCosts:checkedMoney(costs),
     baseRevenue:exactAmount(baseRevenue),baseEligibleCosts:row.eligibleCosts,
+    sourceRevenue:exactAmount(originalRevenue),
+    vatDeduction:row.revenueBasis?exactAmount(add(originalRevenue,multiply(baseRevenue,-ONE))):null,
+    revenueBreakdownDifference,costBreakdownDifference,
+    ...(row.breakdown?{breakdown:row.breakdown}:{}),
+    ...(row.revenueBasis?{revenueBasis:row.revenueBasis}:{}),
     profit:exactAmount(add(revenue,fraction(-costs))),status:row.status,source:row.source,note:row.note,
     adjustments:row.adjustments??[]};
   }),

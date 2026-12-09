@@ -5,27 +5,22 @@ import {Plus,RefreshCw} from 'lucide-react';
 import {Button} from '@/components/ui/button';
 import {Input} from '@/components/ui/input';
 import {Dialog,DialogContent,DialogDescription,DialogHeader,DialogTitle} from '@/components/ui/dialog';
-import {calculateIncentiveSettlement,incentiveRowSchema,type IncentiveAdjustment,type IncentiveExactAmount,type IncentivePeriod,type IncentiveRow} from '@/lib/finance/incentive-settlement';
+import {calculateIncentiveSettlement,incentiveRowSchema,type IncentiveAdjustment,type IncentivePeriod,type IncentiveRow} from '@/lib/finance/incentive-settlement';
 import {calendarMonthRange} from '@/lib/finance/transaction-calendar';
 import {addDays,today} from '@/lib/finance/format';
 import {Panel,Picker} from './common';
 import {FinancialInput,FinancialText,FinancialTextarea,FinancialValue,useFinancialVisibility} from './financial-visibility';
 import {IncentiveBankReview} from './incentive-bank-review';
+import {formatIncentiveAmount as amount,MonthlyIncentiveAmount} from './incentive-month-breakdown';
 import './incentive-report.css';
 
 type Envelope={businessName:string;periods:IncentivePeriod[];version:number};
-type DisplayAmount=number|IncentiveExactAmount;
 type EditMode='adjustments';
 type Editing={period:IncentivePeriod;version:number;row?:IncentiveRow;mode?:EditMode};
 class IncentiveRequestError extends Error{
  constructor(message:string,readonly status:number){super(message);}
 }
 
-function amount(value:DisplayAmount|null|undefined){
- if(value===null||value===undefined)return '자료 없음';
- const whole=typeof value==='number'?Math.trunc(value):BigInt(value.numerator)/BigInt(value.denominator);
- return Object.is(whole,-0)?'0':whole.toLocaleString('ko-KR');
-}
 const percent=(basisPoints:number)=>`${basisPoints/100}%`;
 const statusLabel=(status:IncentiveRow['status'])=>status==='reviewed'?'자료 검토됨':'초안';
 
@@ -36,19 +31,6 @@ function AdjustmentList({items}:{items:IncentiveAdjustment[]}){
    {item.note&&<p><FinancialText value={item.note}/></p>}
   </li>)}
  </ul>;
-}
-
-function MonthlyAmount({kind,total,base,items}:{kind:IncentiveAdjustment['kind'];total:DisplayAmount;base:DisplayAmount;items:IncentiveAdjustment[]}){
- const label=kind==='revenue'?'매출':'비용';
- const additions=items.filter(item=>item.kind===kind);
- return <div className="incentive-monthly-amount">
-  <div className="incentive-monthly-total"><span className="incentive-mobile-label">{label} 총액</span><strong><FinancialValue value={amount(total)}/></strong></div>
-  {additions.length>0&&<details>
-   <summary>{label} 내역</summary>
-   <div className="incentive-monthly-base"><span>기준 {label}</span><strong><FinancialValue value={amount(base)}/>원</strong></div>
-   <AdjustmentList items={additions}/>
-  </details>}
- </div>;
 }
 
 async function request(body?:{version:number;periodId:string;rows:IncentiveRow[]},signal?:AbortSignal):Promise<Envelope>{
@@ -189,8 +171,8 @@ export function IncentivePeriodReport({period,onEdit,bankReview}:{period:Incenti
      <thead><tr><th scope="col">귀속 기간</th><th scope="col">매출 총액</th><th scope="col">비용 총액</th><th scope="col">Q 이익</th><th scope="col">자료 상태·근거</th>{onEdit&&<th scope="col">내역 관리</th>}</tr></thead>
      <tbody>{result.rows.length?result.rows.map(row=><tr key={row.id}>
       <th scope="row"><time dateTime={row.from}>{row.from}</time><small>~ {row.to}</small></th>
-      <td><MonthlyAmount kind="revenue" total={row.revenue} base={row.baseRevenue} items={row.adjustments}/></td>
-      <td><MonthlyAmount kind="cost" total={row.eligibleCosts} base={row.baseEligibleCosts} items={row.adjustments}/></td>
+      <td><MonthlyIncentiveAmount kind="revenue" row={row}/></td>
+      <td><MonthlyIncentiveAmount kind="cost" row={row}/></td>
       <td><div className="incentive-monthly-total"><span className="incentive-mobile-label">차감 후 이익</span><FinancialValue value={amount(row.profit)}/></div></td>
       <td className="incentive-source-cell">
        <span className={row.status==='draft'?'incentive-status-draft':'incentive-status-reviewed'}>{statusLabel(row.status)}</span>
