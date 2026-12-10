@@ -1,6 +1,27 @@
 .transaction-view-switch{display:flex;gap:4px;padding:3px;border:1px solid var(--border);border-radius:9px;background:var(--muted)}
 .transaction-view-switch button{font-size:13px}
 .transaction-summary-actions{display:flex;align-items:center;gap:14px}
+.transaction-summary{gap:12px;flex-wrap:wrap}
+.transaction-summary-actions{flex-wrap:wrap}
+.transaction-summary-actions>.picker{min-width:0}
+.transaction-count{font-variant-numeric:tabular-nums}
+.transaction-table-region{overflow-x:auto}
+.transaction-table-region:focus-visible{outline:2px solid var(--ring);outline-offset:-2px}
+.transaction-table-region>[data-slot=table-container]{overflow:visible}
+.transaction-ledger [data-slot=table] .description-cell{min-inline-size:12rem}
+.transaction-reset{color:var(--muted-foreground)}
+@media(max-width:720px){
+ .transaction-tools{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+ .transaction-tools>.search-field{grid-column:1/-1}
+ .transaction-tools>.picker,.transaction-tools>.category-search-trigger{width:100%;min-width:0;justify-self:stretch}
+ .transaction-tools>.category-search-trigger>span{min-width:0;overflow:hidden;text-overflow:ellipsis}
+ .transaction-tools .transaction-reset{grid-column:1/-1;justify-self:start}
+ .transaction-summary-actions{width:100%;gap:8px}
+ .transaction-summary-actions>.transaction-export{margin-inline-start:auto}
+ .transaction-summary-actions>.picker{flex:1 1 auto}
+ .transaction-view-switch button,.transaction-summary-actions>.transaction-export{min-height:36px}
+}
+@media print{.transaction-table-region{overflow:visible}}
 .transaction-calendar{padding:6px 24px 22px;container-type:inline-size}
 .transaction-calendar-heading{display:flex;justify-content:space-between;align-items:center;gap:18px;min-width:0}
 .transaction-calendar-month-heading{display:flex;align-items:center;gap:22px;min-width:0}

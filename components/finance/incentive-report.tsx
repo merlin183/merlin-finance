@@ -145,7 +145,6 @@ export function IncentivePeriodReport({period,onEdit,bankReview}:{period:Incenti
    </>}
    {result.coverage.missingRanges.length>0&&<p>미입력 기간: {result.coverage.missingRanges.map(item=>`${item.from} ~ ${item.to}`).join(' / ')}</p>}
   </div>
-  {bankReview}
   <Panel title="개인별 산출" subtitle="월 급여 기준과 개인 인센티브를 구분합니다.">
    <div className="incentive-table-scroll" role="region" tabIndex={0} aria-label="개인별 인센티브 산출표">
     <table>
@@ -168,7 +167,7 @@ export function IncentivePeriodReport({period,onEdit,bankReview}:{period:Incenti
   <Panel title="월별 산출 내역" action={onEdit?<Button type="button" size="sm" disabled={!amountsVisible} onClick={()=>onEdit()}><Plus size={15}/>월별 내역 추가</Button>:undefined}>
    <div className="incentive-table-scroll incentive-monthly-table" role="region" tabIndex={0} aria-label="월별 정산 근거 내역">
     <table>
-     <thead><tr><th scope="col">귀속 기간</th><th scope="col">매출 총액</th><th scope="col">비용 총액</th><th scope="col">Q 이익</th><th scope="col">자료 상태·근거</th>{onEdit&&<th scope="col">내역 관리</th>}</tr></thead>
+     <thead><tr><th scope="col">귀속 기간</th><th scope="col">매출 총액</th><th scope="col">비용 총액</th><th scope="col">차감 후 이익</th><th scope="col">자료 상태·근거</th>{onEdit&&<th scope="col">내역 관리</th>}</tr></thead>
      <tbody>{result.rows.length?result.rows.map(row=><tr key={row.id}>
       <th scope="row"><time dateTime={row.from}>{row.from}</time><small>~ {row.to}</small></th>
       <td><MonthlyIncentiveAmount kind="revenue" row={row}/></td>
@@ -193,6 +192,7 @@ export function IncentivePeriodReport({period,onEdit,bankReview}:{period:Incenti
     </table>
    </div>
   </Panel>
+  {bankReview}
  </>;
 }
 

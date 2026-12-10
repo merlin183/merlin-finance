@@ -151,7 +151,7 @@ test('사업자별 크게보기 버튼을 제공하며 기존 네 칸 배치·3�
  const base=dataset();
  const data={...base,businesses:[1,2,3,4].map(index=>({...base.businesses[0],id:`business-${index}`,name:`합성 사업자 ${index}`}))};
  const html=render(data);
- assert.match(html,/grid-template-columns:repeat\(4,minmax\(216px,1fr\)\)/);
+ assert.match(html,/style="--worksheet-columns:4"/);
  assert.equal((html.match(/<th scope="col">품목/g)||[]).length,4);
  assert.equal((html.match(/<th scope="col">금액/g)||[]).length,4);
  assert.equal((html.match(/<th scope="col">비고/g)||[]).length,4);

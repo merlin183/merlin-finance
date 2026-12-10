@@ -39,19 +39,20 @@ export function UploadView({data,biz,refresh}:{data:Dataset;biz:string;refresh:(
  const [remembered,setRemembered]=useState(false),[manual,setManual]=useState(false);
  const [savePreset,setSavePreset]=useState(true),[loading,setLoading]=useState(false),[saving,setSaving]=useState(false);
  const [result,setResult]=useState<UploadResult|null>(null);
+ const [fileError,setFileError]=useState('');
  const [directionFilter,setDirectionFilter]=useState('all'),[monthFilter,setMonthFilter]=useState('all'),[page,setPage]=useState(0);
  const [partialConsent,setPartialConsent]=useState<string|null>(null);
  const input=useRef<HTMLInputElement>(null),requestId=useRef(0);
  useEffect(()=>()=>{requestId.current++},[]);
  const busy=loading||saving;
- function reset(){requestId.current++;setLoaded(null);setFiles([]);setResult(null);setLoading(false);setYear('');setMonth('');setManual(false);setAllowPartial(false);setPage(0);setDirectionFilter('all');setMonthFilter('all');if(input.current)input.current.value='';}
+ function reset(){requestId.current++;setLoaded(null);setFiles([]);setResult(null);setFileError('');setLoading(false);setYear('');setMonth('');setManual(false);setAllowPartial(false);setPage(0);setDirectionFilter('all');setMonthFilter('all');if(input.current)input.current.value='';}
  function applyDetection(next:Loaded,allowPreset=true){
   const d=next.detected,p=allowPreset?matchingPreset(next.preset,d,next.rows):undefined;
   setLoaded(next);setHeaderRow(d.headerRow);setMapping(p?.columns||d.mapping);setYear(d.year?String(d.year):'');setMonth(d.month?String(d.month):'');
   setAmountMode(p?.amountMode||d.amountMode);setRemembered(!!p);setResult(null);setManual(false);
  }
  async function loadFile(file:File,index:number){
-  const id=++requestId.current;setLoading(true);setLoaded(null);setResult(null);
+  const id=++requestId.current;setLoading(true);setFileIndex(index);setLoaded(null);setResult(null);setFileError('');
   try{
    if(!file.size||file.size>4194304||!/\.(xlsx|xls|csv)$/i.test(file.name))throw Error('4MB 이하의 Excel 또는 CSV 파일을 선택하세요.');
    const {readTransactions,transactionSheets}=await import('@/lib/finance/workbook');
@@ -64,7 +65,8 @@ export function UploadView({data,biz,refresh}:{data:Dataset;biz:string;refresh:(
    const first=sheets.find(s=>s.selected)||sheets[0];if(!first)throw Error('읽을 수 있는 거래 시트가 없습니다.');
    applyDetection({file,workbook,sheet:first.name,rows:first.rows,detected:first.detected,sheets,preset});
    setPage(0);setDirectionFilter('all');setMonthFilter('all');setAllowPartial(false);
-   setFileIndex(index);
+  }catch(error){
+   if(requestId.current===id)setFileError(error instanceof Error?error.message:'파일을 읽지 못했습니다. 다시 선택해주세요.');
   }finally{if(requestId.current===id)setLoading(false);}
  }
  async function choose(list:File[]){if(!account)throw Error('먼저 사업자와 계좌를 선택하세요.');if(!list.length)return;setFiles(list);await loadFile(list[0],0);}
@@ -108,25 +110,30 @@ export function UploadView({data,biz,refresh}:{data:Dataset;biz:string;refresh:(
   }finally{setSaving(false);}
  }
  async function errorDownload(errors:UploadResult['errors']){if(!amountsVisible)return;const {utils,writeFile}=await import('@e965/xlsx');const wb=utils.book_new();utils.book_append_sheet(wb,utils.json_to_sheet(errors.map(e=>({시트:e.sheet||'',원본행:e.row,확인사항:e.message}))),'확인필요');writeFile(wb,'확인필요_거래.xlsx');}
+ const stage=result?2:loading||loaded?1:0;
 
  return <>
   <TossSettlementsPanel state={toss} data={data} biz={biz} showButton/>
   <ClobePanel data={data} refresh={refresh}/>
   <GoogleSheetImport data={data} refresh={refresh}/>
-  <div className="upload-steps">{['사업자·계좌 선택','엑셀 자동 인식','저장 결과 확인'].map((label,i)=><div key={label} className={i===(result?2:files.length?1:0)?'active':''}><span>{i+1}</span>{label}{i<2&&<ArrowRight size={16}/>}</div>)}</div>
-  <Panel title="엑셀 파일" subtitle="사업자와 계좌를 선택하고 파일을 올리세요."><fieldset disabled={busy} className="upload-account">
+  <Panel title="엑셀 파일" className="excel-upload-panel">
+   <ol className="upload-steps" aria-label="엑셀 업로드 단계">{['계좌·파일 선택','거래 확인','저장 결과'].map((label,i)=><li key={label} className={i===stage?'active':undefined} aria-current={i===stage?'step':undefined}><span aria-hidden="true">{i+1}</span>{label}{i<2&&<ArrowRight size={16} aria-hidden="true"/>}</li>)}</ol>
+   <fieldset aria-label="업로드 대상" disabled={busy} className="upload-account">
    <div><label>사업자</label><Picker label="업로드 사업자" value={business} onChange={v=>{if(busy)return;setBusiness(v);setAccount('');reset();}} options={data.businesses.map(b=>({value:b.id,label:b.name}))}/></div>
    <div><label>계좌</label><Picker label="업로드 계좌" value={account} onChange={v=>{if(busy)return;setAccount(v);reset();}} options={data.accounts.filter(a=>a.business_id===business).map(a=>({value:a.id,label:a.name}))}/></div>
-   <p>날짜·입출금 자동 인식 · 중복 제외 · 원본 비공개 보관</p>
-  </fieldset></Panel>
-  <Panel>
-   <input ref={input} className="sr-only" aria-label="거래 파일 선택" type="file" accept=".xlsx,.xls,.csv" multiple disabled={!account||busy} onChange={e=>void action(()=>choose(Array.from(e.target.files||[])))}/>
-   <button className={'drop-zone '+(!account?'disabled':'')} disabled={!account||busy} onClick={()=>input.current?.click()} onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();if(account&&!busy)void action(()=>choose(Array.from(e.dataTransfer.files)));}}>
-    <span className="upload-icon">{loading?<LoaderCircle className="animate-spin" size={27}/>:<Upload size={27}/>}</span>
-    <strong><FinancialText value={String((loading?'거래 인식 중…':loaded?.file.name||'파일을 놓거나 클릭해서 선택')??'')}/></strong>
-    <p>{account?'선택한 시트의 전체 기간을 가져옵니다':'먼저 사업자와 계좌를 선택하세요'}</p>
-    <small>XLSX · XLS · CSV / 파일당 최대 4MB · 시트당 20,000행</small>
+   </fieldset>
+   <input ref={input} className="sr-only" tabIndex={-1} aria-label="거래 파일 선택" type="file" accept=".xlsx,.xls,.csv" multiple disabled={!account||busy} onChange={e=>{const chosen=Array.from(e.currentTarget.files||[]);e.currentTarget.value='';void action(()=>choose(chosen));}}/>
+   <button type="button" className={'drop-zone '+(!account?'disabled':'')} disabled={!account||busy} onClick={()=>input.current?.click()} onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();if(account&&!busy)void action(()=>choose(Array.from(e.dataTransfer.files)));}}>
+    <span className="upload-icon" aria-hidden="true">{loading?<LoaderCircle className="animate-spin" size={27}/>:<Upload size={27}/>}</span>
+    <strong>{loading?'거래 인식 중…':loaded?'다른 파일 선택':'거래 파일 선택'}</strong>
+    {!loading&&<span className="upload-file-name">{loaded?<FinancialText value={loaded.file.name}/>:account?'파일을 놓거나 눌러서 선택하세요':'먼저 사업자와 계좌를 선택하세요'}</span>}
+    <small>XLSX · XLS · CSV · 파일당 최대 4MB · 시트당 20,000행</small>
    </button>
+   {loading&&<p className="sr-only" role="status">파일의 거래를 읽는 중입니다.</p>}
+   {fileError&&<div className="upload-file-error">
+    <p role="alert"><FinancialText value={fileError}/></p>
+    {fileIndex+1<files.length&&<Button type="button" size="sm" variant="outline" onClick={()=>void loadFile(files[fileIndex+1],fileIndex+1)}>다음 파일 열기<ArrowRight size={16}/></Button>}
+   </div>}
    {loaded&&!loading&&<div className="mapping-section">
     <div className="mapping-heading"><h3 className="flex items-center gap-2"><Sparkles size={18}/>{preview.problems.length?'이 항목만 확인해주세요':preview.parsed.length?'거래를 자동으로 인식했습니다':'인식 결과를 확인해주세요'}</h3><span>{fileIndex+1} / {files.length} 파일</span></div>
     <p className="text-sm muted mb-4">{plans.filter(p=>p.selected).length}개 시트 · 원본 거래일 기준{remembered?' · 저장한 파일 형식 적용':''}</p>
@@ -149,12 +156,12 @@ export function UploadView({data,biz,refresh}:{data:Dataset;biz:string;refresh:(
        <div><span>입금 {overview.incomeCount.toLocaleString()}건</span><strong className="positive"><FinancialValue value={money(overview.income)}/></strong></div>
        <div><span>출금 {overview.expenseCount.toLocaleString()}건</span><strong className="negative"><FinancialValue value={money(overview.expense)}/></strong></div>
       </div>
-      <div className="flex flex-wrap gap-2 text-sm" aria-label="자동 연결한 항목">{Object.entries(mapping).map(([key,col])=><span key={key} className="auto-field">{fieldLabels[key as keyof Mapping]} ← {loaded.detected.headers[col!]||`${col!+1}열`}</span>)}</div>
+      <div className="flex flex-wrap gap-2 text-sm" role="group" aria-label="자동 연결한 항목">{Object.entries(mapping).map(([key,col])=><span key={key} className="auto-field">{fieldLabels[key as keyof Mapping]} ← <FinancialText value={loaded.detected.headers[col!]||`${col!+1}열`}/></span>)}</div>
       <div className="preview-controls"><strong>전체 거래 미리보기</strong><Picker label="입출금 구분" value={directionFilter} onChange={v=>{setDirectionFilter(v);setPage(0);}} options={[{value:'all',label:'입금·출금 전체'},{value:'in',label:`입금 (${overview.incomeCount}건)`},{value:'out',label:`출금 (${overview.expenseCount}건)`}]}/><Picker label="미리보기 월" value={monthFilter} onChange={v=>{setMonthFilter(v);setPage(0);}} options={[{value:'all',label:'전체 기간'},...overview.months.map(m=>({value:m.month,label:`${m.month} · 입금 ${m.incomeCount} / 출금 ${m.expenseCount}건`}))]}/></div>
       <p className="text-sm muted">미리보기 {paged.total.toLocaleString()}건 · 저장은 필터와 관계없이 선택한 시트 전체 기간에 적용됩니다.</p>
-      <Table><TableHeader><TableRow><TableHead>거래일자</TableHead><TableHead>구분</TableHead><TableHead>거래내용</TableHead><TableHead>출금금액(원)</TableHead><TableHead>입금금액(원)</TableHead><TableHead>거래 후 잔액(원)</TableHead><TableHead>원본 위치</TableHead></TableRow></TableHeader><TableBody>
+      <div className="upload-table-region" role="region" aria-label="가져올 거래 미리보기" tabIndex={0}><Table><TableHeader><TableRow><TableHead>거래일자</TableHead><TableHead>구분</TableHead><TableHead>거래내용</TableHead><TableHead>출금금액(원)</TableHead><TableHead>입금금액(원)</TableHead><TableHead>거래 후 잔액(원)</TableHead><TableHead>원본 위치</TableHead></TableRow></TableHeader><TableBody>
        {paged.rows.map(row=><TableRow key={`${row.sheet}:${row.source_row}`}><TableCell>{row.txn_date}</TableCell><TableCell><span className={row.direction==='in'?'direction-badge positive':'direction-badge negative'}>{row.direction==='in'?'입금':'출금'}</span></TableCell><TableCell><FinancialText value={String((row.description||'—')||'')}/></TableCell><TableCell className="negative"><FinancialValue value={row.direction==='out'?money(row.amount):'—'}/></TableCell><TableCell className="positive"><FinancialValue value={row.direction==='in'?money(row.amount):'—'}/></TableCell><TableCell><FinancialValue value={row.balance===null?'—':money(row.balance)}/></TableCell><TableCell><FinancialText value={String((row.sheet)??'')}/> · {row.source_row}행</TableCell></TableRow>)}
-      </TableBody></Table>
+      </TableBody></Table></div>
       <div className="preview-pagination"><span>{paged.total?`${paged.current*50+1}–${Math.min((paged.current+1)*50,paged.total)} / ${paged.total.toLocaleString()}건`:'해당 거래 없음'}</span><Button type="button" variant="outline" size="sm" disabled={paged.current===0} onClick={()=>setPage(0)}>처음</Button><Button type="button" variant="outline" size="sm" disabled={paged.current===0} onClick={()=>setPage(paged.current-1)}>이전</Button><span>{paged.current+1} / {paged.pages}</span><Button type="button" variant="outline" size="sm" disabled={paged.current+1>=paged.pages} onClick={()=>setPage(paged.current+1)}>다음</Button><Button type="button" variant="outline" size="sm" disabled={paged.current+1>=paged.pages} onClick={()=>setPage(paged.pages-1)}>마지막</Button></div>
      </>}
      {preview.errors.length>0&&<div className="auto-review" role="alert"><strong>{preview.errors.length}행은 확인이 필요합니다.</strong><p>날짜나 금액을 읽지 못한 행이 있어 전체 기간이 아직 완전하지 않을 수 있습니다. 아래 항목을 먼저 확인해주세요.</p>{preview.errors.slice(0,5).map(e=><p key={`${e.sheet}:${e.row}`}><FinancialText value={String((e.sheet)??'')}/> · {e.row}행 · <FinancialText value={String((e.message)||'')}/></p>)}<Button variant="outline" size="sm" type="button" disabled={!amountsVisible} onClick={()=>void action(()=>errorDownload(preview.errors))}>확인 필요 행 다운로드</Button><label className="partial-confirm"><Checkbox checked={allowPartial} onCheckedChange={v=>setAllowPartial(v===true)}/>확인 필요 {preview.errors.length}행을 제외하고 정상 거래 {preview.parsed.length}건만 저장</label></div>}
@@ -165,7 +172,7 @@ export function UploadView({data,biz,refresh}:{data:Dataset;biz:string;refresh:(
        <div className="mapping-meta"><Picker label="시트" value={loaded.sheet} onChange={v=>void action(()=>switchSheet(v))} options={loaded.workbook.SheetNames.map(s=>({value:s,label:s}))}/><label>헤더 행<Input aria-label="헤더 행" type="number" min="1" max={loaded.rows.length} value={headerRow+1} onChange={e=>changeHeader(Number(e.target.value)-1)}/></label><label>기준 연도<Input aria-label="보완 기준 연도" placeholder="연도가 없을 때만" type="number" value={year} onChange={e=>setYear(e.target.value)}/></label><label>기준 월<Input aria-label="보완 기준 월" type="number" min="1" max="12" value={month} onChange={e=>setMonth(e.target.value)}/></label></div>
        <div className="mapping-grid">{(Object.keys(fieldLabels) as (keyof Mapping)[]).map(mappingField)}{needsDirection&&directionControl}</div>
        <Button variant="ghost" size="sm" type="button" onClick={()=>applyDetection({...loaded,detected:detect(loaded.rows,{fileName:loaded.file.name,sheetName:loaded.sheet})},false)}><RotateCcw size={14}/>다시 자동 인식</Button>
-       <p className="text-sm muted">원본 미리보기</p>{amountsVisible?<Table><TableHeader><TableRow>{loaded.detected.headers.map((v,i)=><TableHead key={i}>{v||`${i+1}열`}</TableHead>)}</TableRow></TableHeader><TableBody>{loaded.rows.slice(headerRow+1,headerRow+5).map((row,i)=><TableRow key={i}>{row.map((v,j)=><TableCell key={j}>{String(v)}</TableCell>)}</TableRow>)}</TableBody></Table>:<p className="text-sm muted">금액 표시를 켜면 원본 미리보기를 확인할 수 있습니다.</p>}
+       {amountsVisible?<div className="upload-table-region" role="region" aria-label="엑셀 원본 미리보기" tabIndex={0}><p className="text-sm muted">원본 미리보기</p><Table><TableHeader><TableRow>{loaded.detected.headers.map((v,i)=><TableHead key={i}>{v||`${i+1}열`}</TableHead>)}</TableRow></TableHeader><TableBody>{loaded.rows.slice(headerRow+1,headerRow+5).map((row,i)=><TableRow key={i}>{row.map((v,j)=><TableCell key={j}>{String(v)}</TableCell>)}</TableRow>)}</TableBody></Table></div>:<p className="text-sm muted">금액 표시를 켜면 원본 미리보기를 확인할 수 있습니다.</p>}
       </CollapsibleContent>
      </Collapsible>
     </fieldset>
@@ -174,6 +181,6 @@ export function UploadView({data,biz,refresh}:{data:Dataset;biz:string;refresh:(
     <p className="upload-hint">모든 선택 시트는 위 계좌에 저장됩니다. 동일 거래는 중복 제외합니다.</p>
    </div>}
   </Panel>
-  <Panel title="업로드 기록" subtitle="업로드 취소는 해당 파일에 연결된 거래를 삭제합니다. 링크로 갱신한 거래는 유지됩니다.">{data.uploads.length?<Table><TableHeader><TableRow><TableHead>파일 / 계좌</TableHead><TableHead>등록일</TableHead><TableHead>저장 / 중복 / 오류</TableHead><TableHead>관리</TableHead></TableRow></TableHeader><TableBody>{data.uploads.map(u=><TableRow key={u.id}><TableCell><FinancialText value={u.filename}/><small className="cell-secondary"><FinancialText value={String((data.accounts.find(a=>a.id===u.account_id)?.name)||'')}/></small></TableCell><TableCell>{new Date(u.created_at).toLocaleDateString('ko-KR')}</TableCell><TableCell>{u.success_count} / {u.duplicate_count} / {u.error_count}</TableCell><TableCell><div className="flex gap-1"><Button size="sm" variant="ghost" disabled={!amountsVisible} onClick={()=>void action(async()=>{if(!amountsVisible)return;const result=await api('/api/files',{id:u.id});location.href=result.url;})}>원본</Button>{u.error_count>0&&<Button size="sm" variant="ghost" disabled={!amountsVisible} onClick={()=>void action(()=>errorDownload(u.errors))}>오류행</Button>}<ConfirmButton label="취소" title="이 업로드를 취소할까요?" description={privateText(String(`${u.filename}의 원본과 이 파일에 연결된 거래를 삭제합니다. 링크로 갱신한 거래는 유지됩니다. 이 작업은 되돌릴 수 없습니다.`))} onConfirm={async()=>{await api('/api/files',{id:u.id,action:'delete'});await refresh();toast.success('업로드를 취소했습니다.');}}/></div></TableCell></TableRow>)}</TableBody></Table>:<NoData title="업로드한 파일이 없습니다" text="위에서 첫 거래내역을 추가하세요." href=""/>}</Panel>
+  <Panel title="업로드 기록" subtitle="업로드 취소는 해당 파일에 연결된 거래를 삭제합니다. 링크로 갱신한 거래는 유지됩니다.">{data.uploads.length?<div className="upload-table-region" role="region" aria-label="파일 업로드 기록 표" tabIndex={0}><Table><TableHeader><TableRow><TableHead>파일 / 계좌</TableHead><TableHead>등록일</TableHead><TableHead>저장 / 중복 / 오류</TableHead><TableHead>관리</TableHead></TableRow></TableHeader><TableBody>{data.uploads.map(u=><TableRow key={u.id}><TableCell className="upload-history-file"><FinancialText value={u.filename}/><small className="cell-secondary"><FinancialText value={String((data.accounts.find(a=>a.id===u.account_id)?.name)||'')}/></small></TableCell><TableCell>{new Date(u.created_at).toLocaleDateString('ko-KR')}</TableCell><TableCell>{u.success_count} / {u.duplicate_count} / {u.error_count}</TableCell><TableCell><div className="flex gap-1"><Button size="sm" variant="ghost" disabled={!amountsVisible} onClick={()=>void action(async()=>{if(!amountsVisible)return;const result=await api('/api/files',{id:u.id});location.href=result.url;})}>원본</Button>{u.error_count>0&&<Button size="sm" variant="ghost" disabled={!amountsVisible} onClick={()=>void action(()=>errorDownload(u.errors))}>오류행</Button>}<ConfirmButton label="업로드 취소" title="이 업로드를 취소할까요?" description={privateText(String(`${u.filename}의 원본과 이 파일에 연결된 거래를 삭제합니다. 링크로 갱신한 거래는 유지됩니다. 이 작업은 되돌릴 수 없습니다.`))} onConfirm={async()=>{await api('/api/files',{id:u.id,action:'delete'});await refresh();toast.success('업로드를 취소했습니다.');}}/></div></TableCell></TableRow>)}</TableBody></Table></div>:<NoData title="업로드한 파일이 없습니다" text="위에서 첫 거래내역을 추가하세요." href=""/>}</Panel>
  </>;
 }

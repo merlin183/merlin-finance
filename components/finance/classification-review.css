@@ -5,3 +5,19 @@
 .table-tools>.category-search-trigger,.batch-tools>.category-search-trigger{width:auto;min-width:125px;max-width:100%;height:38px}@media(max-width:900px){.table-tools>.category-search-trigger{flex:1}}
 .classification-save-progress{display:flex;align-items:center;flex-wrap:wrap;gap:9px;margin:0 26px 16px;padding:11px 14px;border:1px solid var(--border);border-radius:8px;background:var(--muted);font-size:13px}.classification-save-progress>span{color:var(--muted-foreground)}.classification-save-error{display:grid;gap:5px;margin:0 26px 16px;padding:12px 14px;border:1px solid color-mix(in srgb,var(--destructive) 35%,var(--border));border-radius:8px;color:var(--destructive);font-size:13px;line-height:1.5}.classification-save-error>span{color:var(--muted-foreground)}@media(max-width:500px){.classification-save-progress,.classification-save-error{margin-inline:18px}}
 .classification-workspace{gap:18px}.classification-summary>div{padding:18px 22px}.classification-summary strong{font-size:28px;font-variant-numeric:tabular-nums}.classification-actions{padding:13px 16px}.classification-reason{margin-top:8px;color:var(--muted-foreground);font-size:11px}.classification-reason>summary{cursor:pointer;width:fit-content}.classification-reason p{font-size:12px;margin-top:6px}.merchant-note label>span{font-size:12px}.merchant-note textarea{min-height:56px;font-size:13px}.merchant-note-status{font-size:11px}.classification-entry>div>strong{font-variant-numeric:tabular-nums}.classification-entry>button{flex-shrink:0}@media(max-width:500px){.classification-summary>div{padding:15px 18px}.classification-summary strong{font-size:25px}.classification-actions{padding:12px}}
+.classification-panel .panel-head{flex-wrap:wrap}
+.classification-utilities{display:flex;flex-wrap:wrap;gap:8px}
+.classification-table-region{overflow-x:auto}
+.classification-table-region:focus-visible,.classification-detail-table:focus-visible{outline:2px solid var(--ring);outline-offset:-2px}
+.classification-table-region>[data-slot=table-container],.classification-detail-table>[data-slot=table-container]{overflow:visible}
+.classification-list-summary{flex-wrap:wrap;gap:8px}
+.classification-list-summary>button{color:var(--primary)}
+@media print{.classification-table-region{overflow:visible}}
+@media(max-width:600px){
+ .classification-toolbar{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+ .classification-toolbar>.search-field{grid-column:1/-1;min-width:0}
+ .classification-toolbar>.picker{width:100%;min-width:0}
+ .classification-list-summary{padding-inline:18px}
+ .classification-list-summary>button{padding-inline:6px}
+ .classification-utilities>button{min-height:36px}
+}

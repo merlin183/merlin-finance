@@ -3,7 +3,7 @@ import {useFinancialVisibility,FinancialValue,FinancialText} from './financial-v
 
 
 import {useMemo,useRef,useState,type MouseEvent} from 'react';
-import {CalendarDays,FileChartColumn,Info,Search,X} from 'lucide-react';
+import {ChevronLeft,ChevronRight,FileChartColumn,Info,Search,X} from 'lucide-react';
 import {Button} from '@/components/ui/button';
 import {Input} from '@/components/ui/input';
 import {Dialog,DialogClose,DialogContent,DialogDescription,DialogHeader,DialogTitle} from '@/components/ui/dialog';
@@ -11,6 +11,7 @@ import {buildMonthlyReport,monthlyReportMetrics,type MonthlyAmountCell,type Mont
 import {monthlyCostComparison,MONTHLY_COST_BENCHMARK_SOURCE} from '@/lib/finance/monthly-cost-benchmarks';
 import type {AccountingTransaction} from '@/lib/finance/transaction-accounting';
 import type {Dataset} from '@/lib/finance/types';
+import {shiftCalendarMonth} from '@/lib/finance/transaction-calendar';
 import {Panel,FinanceLink} from './common';
 import type {CashPlanEditState} from './use-cash-plan-edits';
 import {IntercompanyRegisterView} from './intercompany-register';
@@ -23,6 +24,7 @@ type PlanDetail=MonthlyPlanRow&{business:MonthlyBusinessReport['business']};
 const digits=(value:number)=>value.toLocaleString('ko-KR');
 const monthLabel=(month:string)=>`${month.slice(0,4)}년 ${Number(month.slice(5))}월`;
 const pageSize=30;
+const minMonth='2000-01',maxMonth='2100-12';
 
 function actualCell(business:MonthlyBusinessReport,key:ActualKey):MonthlyAmountCell{
  return key==='otherIncome'?business.otherIncome:key==='externalOutflow'?business.externalOutflow:business.metrics[key];
@@ -30,7 +32,7 @@ function actualCell(business:MonthlyBusinessReport,key:ActualKey):MonthlyAmountC
 
 function Amount({value,label,onClick}:{value:number;label:string;onClick:(event:MouseEvent<HTMLButtonElement>)=>void}){
  const {privateText,privateValue}=useFinancialVisibility();
- return value===0?<span className="monthly-report-zero"><FinancialValue value="0"/></span>:<button type="button" className="monthly-report-amount" aria-label={privateText(String(`${label} ${privateValue(digits(value))}원 근거 보기`))} onClick={onClick}><FinancialValue value={digits(value)}/></button>;
+ return value===0?<span className="monthly-report-zero"><FinancialValue value="0"/></span>:<button type="button" className="monthly-report-amount" aria-haspopup="dialog" aria-label={privateText(String(`${label} ${privateValue(digits(value))}원 근거 보기`))} onClick={onClick}><FinancialValue value={digits(value)}/></button>;
 }
 
 function CostComparison({businessName,metric,amount,sales}:{businessName:string;metric:MonthlyMetricId;amount:number;sales:number}){
@@ -66,6 +68,12 @@ export function MonthlyReportView({data,biz,asOf,editState}:{data:Dataset;biz:st
  const [detail,setDetail]=useState<Detail|null>(null);
  const [page,setPage]=useState(0);
  const triggerRef=useRef<HTMLButtonElement|null>(null);
+ const changeMonth=(next:string)=>{
+  if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(next)||next<minMonth||next>maxMonth)return;
+  setMonth(next);
+  setDetail(null);
+  setPage(0);
+ };
  const report=useMemo(()=>buildMonthlyReport(data,editState.edits??[],month,asOf),[data,editState.edits,month,asOf]);
  const businesses=report.businesses.filter(item=>biz==='all'||item.business.id===biz);
  const checks=report.checks.filter(item=>biz==='all'||item.businessId===biz);
@@ -98,7 +106,14 @@ export function MonthlyReportView({data,biz,asOf,editState}:{data:Dataset;biz:st
  const periodLabel=report.actualRange?`${report.actualRange.from} ~ ${report.actualRange.to}`:'아직 도래하지 않은 월';
  const summaryCards=[{label:'매출 입금',content:actualButton('sales','매출 입금'),note:'저장된 매출 과목만 집계',className:'monthly-report-income'},{label:'실제 외부 출금',content:actualButton('externalOutflow','실제 외부 출금'),note:'이체·대여 원금 제외',className:''},{label:'월말까지 남은 예산',content:planButton('all','남은 지출 예산'),note:'미확정 잔여예산 포함',className:''},{label:'실적 + 남은 예산',content:forecastButton(),note:'원장 실적과 잔여예산 참고 합계',className:'monthly-report-forecast'}];
  return <div className="monthly-report">
-  <section className="monthly-report-toolbar panel"><div><h2>{monthLabel(month)} 매출·비용 보고</h2><p>실적 {periodLabel} · 계획 {report.range.from} ~ {report.range.to}</p></div><label className="monthly-report-month"><CalendarDays size={17}/><span>조회 월</span><Input aria-label="월간 보고 조회 월" type="month" value={month} min="2000-01" max="2100-12" onChange={event=>{if(/^\d{4}-(0[1-9]|1[0-2])$/.test(event.target.value)&&event.target.value>='2000-01'&&event.target.value<='2100-12'){setMonth(event.target.value);setDetail(null);setPage(0);}}}/></label></section>
+  <section className="monthly-report-toolbar panel">
+   <div><h2>{monthLabel(month)} 매출·비용 보고</h2><p>실적 {periodLabel} · 계획 {report.range.from} ~ {report.range.to}</p></div>
+   <div className="monthly-report-month" role="group" aria-label="월간 보고 조회 월 선택">
+    <Button type="button" variant="outline" size="icon-sm" aria-label="월간 보고 이전 달" disabled={month<=minMonth} onClick={()=>changeMonth(shiftCalendarMonth(month,-1))}><ChevronLeft aria-hidden="true"/></Button>
+    <Input aria-label="월간 보고 조회 월" type="month" value={month} min={minMonth} max={maxMonth} onChange={event=>changeMonth(event.target.value)}/>
+    <Button type="button" variant="outline" size="icon-sm" aria-label="월간 보고 다음 달" disabled={month>=maxMonth} onClick={()=>changeMonth(shiftCalendarMonth(month,1))}><ChevronRight aria-hidden="true"/></Button>
+   </div>
+  </section>
   <div className="monthly-report-kpis">{summaryCards.map(card=><article className={`panel ${card.className}`} key={card.label}><span>{card.label}</span><strong>{card.content}<small>원</small></strong><p><FinancialText value={String((card.note)||'')}/></p></article>)}</div>
   {(!plansReady)&&<div className="monthly-report-load" role={editState.error?'alert':'status'}><p><FinancialText value={String(editState.error?`계획 조회 실패 · 예산 추정 보류. ${editState.error}`:'계획 불러오는 중 · 실적은 조회 가능')}/></p>{editState.error&&<Button size="sm" variant="outline" disabled={editState.loading} onClick={()=>void editState.refresh()}>계획 다시 불러오기</Button>}</div>}
   <Panel title="사업자별 월간 비교" subtitle="단위: 원 · 업종 평균 | 현재 비율 · 평균 초과는 적색" className="monthly-report-comparison">

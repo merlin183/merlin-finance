@@ -1,5 +1,5 @@
 import {FinancialValue,FinancialText,useFinancialVisibility} from './financial-visibility';
-import {memo,useCallback,useMemo,useRef,useState,type MouseEvent} from 'react';
+import {memo,useCallback,useMemo,useRef,useState,type CSSProperties,type MouseEvent} from 'react';
 import {Maximize2,Minimize2} from 'lucide-react';
 import {Button} from '@/components/ui/button';
 import {Dialog,DialogClose,DialogContent,DialogDescription,DialogHeader,DialogTitle} from '@/components/ui/dialog';
@@ -211,13 +211,13 @@ export function CashPlanWorksheet({
   enlarged={enlarged}
  />;
  return <>
-  <div className="cash-worksheet-scroll" role="region" aria-label="사업자별 지출 계획표. 좁은 화면에서는 좌우로 이동할 수 있습니다." tabIndex={0}>
+  <div className="cash-worksheet-scroll" role="region" aria-label="사업자별 지출 계획표">
    <details className="cash-worksheet-legend">
     <summary>표 읽는 법</summary>
     <p>실제 출금이 다르면 <del>추정액</del> 아래에 실제액을 표시합니다. 잔액은 남은 예산만 차감합니다.</p>
     <p>동기화한 은행 출금도 계획에 반영합니다. 비고의 ‘확인’으로 지급 여부를 직접 반영할 수 있습니다.</p>
    </details>
-   <div className="cash-worksheet-grid" style={{gridTemplateColumns:`repeat(${Math.min(plans.length,4)},minmax(216px,1fr))`}}>
+   <div className="cash-worksheet-grid" style={{'--worksheet-columns':Math.max(1,Math.min(plans.length,4))} as CSSProperties}>
     {plans.map(plan=>businessWorksheet(plan))}
    </div>
   </div>

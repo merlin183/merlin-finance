@@ -41,9 +41,11 @@ export function CashPlanSeriesSummary({rows,fromMonth,selectedMonth,onMonthChang
  };
  return <Panel title="월별 고정비·부가세 할부" subtitle="월 전체 계획액 · 할부 기간이 끝나면 자동 제외 · 단위: 원" className="cash-series-panel" action={<div className="cash-series-controls">
   {onSync&&<Button type="button" variant="outline" size="sm" aria-label={`${monthLabel(fromMonth)} 지출계획표 반영`} title={`${monthLabel(fromMonth)}의 현재 지출계획을 이 달 고정비에만 반영합니다.`} disabled={syncing||syncDisabled} onClick={onSync}><RefreshCw size={14} className={syncing?'animate-spin':undefined}/>{syncing?'반영 중…':'지출계획표 반영'}</Button>}
+  <div className="cash-series-month-nav" role="group" aria-label="월별 필요자금 조회 월">
   <Button type="button" variant="outline" size="icon-sm" aria-label="월별 필요자금 이전 달" disabled={previous===fromMonth} onClick={()=>onMonthChange(previous)}><ChevronLeft size={15}/></Button>
   <label htmlFor={monthId} className="sr-only">월별 필요자금 시작월</label><Input id={monthId} aria-label="월별 필요자금 시작월" type="month" min="1900-01" max="9999-07" value={fromMonth} onChange={event=>changeMonth(event.target.value)}/>
   <Button type="button" variant="outline" size="icon-sm" aria-label="월별 필요자금 다음 달" disabled={next===fromMonth||next>'9999-07'} onClick={()=>onMonthChange(next)}><ChevronRight size={15}/></Button>
+  </div>
  </div>}>
   {syncError&&<p className="cash-series-fixed-error" role="alert"><FinancialText value={syncError}/></p>}
   <div className="cash-series-scroll" tabIndex={0} role="region" aria-label="사업자별 월 고정비와 부가세 할부 계획표">

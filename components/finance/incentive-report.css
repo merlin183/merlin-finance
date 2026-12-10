@@ -20,12 +20,13 @@
 .incentive-adjustment-list p{margin:4px 0 0;color:var(--muted-foreground);font-size:11px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}
 .incentive-monthly-total strong{font-weight:600;white-space:nowrap}
 .incentive-mobile-label{display:none}
-.incentive-breakdown-trigger{display:inline-flex;align-items:center;gap:2px;margin:3px -3px 0 0;padding:3px 4px;color:var(--primary);font-size:11px;white-space:nowrap;cursor:pointer;border-radius:4px}
+.incentive-breakdown-trigger{display:inline-flex;align-items:center;gap:4px;min-height:30px;margin:2px -3px 0 0;padding:4px 6px;color:var(--primary);font-size:12px;white-space:nowrap;cursor:pointer;border-radius:4px}
 .incentive-breakdown-trigger:hover{background:var(--accent);text-decoration:underline}
 .incentive-breakdown-trigger:focus-visible,.incentive-breakdown-groups summary:focus-visible{outline:2px solid var(--ring);outline-offset:2px}
 .incentive-breakdown-dialog[data-slot="dialog-content"]{width:min(680px,calc(100% - 24px));max-width:none;max-height:min(88dvh,800px);overflow:hidden;grid-template-rows:auto minmax(0,1fr);gap:0;padding:0}
 .incentive-breakdown-header{padding:20px 52px 16px 22px;border-bottom:1px solid var(--border);text-align:left}
 .incentive-breakdown-body{display:flex;flex-direction:column;gap:18px;overflow:auto;overscroll-behavior:contain;padding:16px 22px 22px}
+.incentive-breakdown-body:focus-visible,.incentive-table-scroll:focus-visible{outline:2px solid var(--ring);outline-offset:-2px}
 .incentive-breakdown-total,.incentive-breakdown-section-heading{display:flex;justify-content:space-between;align-items:baseline;gap:12px}
 .incentive-breakdown-total{border:1px solid var(--border);border-radius:9px;padding:14px;background:var(--muted);font-size:13px;font-weight:600}
 .incentive-breakdown-total small{display:block;margin-top:3px;color:var(--muted-foreground);font-weight:400;font-size:11px}
@@ -86,8 +87,11 @@
 
 @media(max-width:760px){.incentive-cards{grid-template-columns:repeat(2,minmax(0,1fr))}.incentive-cards section{padding:14px}.incentive-cards strong{font-size:20px}.incentive-period-heading p>span{margin-left:0;flex-basis:100%}.incentive-toolbar{width:100%}.incentive-editor-dates{grid-template-columns:1fr}}
 @media(max-width:640px){
+ .incentive-report>.panel>.panel-head{flex-wrap:wrap;gap:10px}
+ .incentive-toolbar .picker{flex:1 1 125px;min-width:0}
  .incentive-breakdown-header{padding:17px 46px 13px 15px}
  .incentive-breakdown-body{padding:13px 15px 16px}
+ .incentive-breakdown-trigger{min-height:40px}
  .incentive-monthly-table table,.incentive-monthly-table tbody{display:block;min-width:0}
  .incentive-monthly-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
  .incentive-monthly-table tbody tr{display:grid;border:1px solid var(--border);border-radius:8px;margin-bottom:12px}

@@ -65,7 +65,7 @@ export function IncentiveMonthBreakdown({row,kind}:{row:Month;kind:DetailKind}){
  const adjustmentTotal = adjustments.reduce((sum,item)=>sum+item.amount,0);
  const difference = revenue?row.revenueBreakdownDifference:row.costBreakdownDifference;
  const hasDifference = typeof difference==='number'?difference!==0:!!difference&&difference.numerator!=='0';
- return <div className="incentive-breakdown-body">
+ return <div className="incentive-breakdown-body" role="region" aria-label={`${label} 상세 내역`} tabIndex={0}>
   <div className="incentive-breakdown-total">
    <span>{label} 총액{revenue&&<small>부가세 제외</small>}</span>
    <Money value={total}/>

@@ -65,6 +65,18 @@ test('자금 현황·통합분석은 합계와 차트 원문을 숨기고 사업
  }
 });
 
+test('통합 분석에서 양수 잔액이 없으면 지출 과목을 잔액 비중 대신 표시하지 않는다',()=>{
+ const noPositiveBalance={...data,accounts:data.accounts.map(item=>({...item,opening_balance:-10000000}))};
+ const props={data:noPositiveBalance,tx:noPositiveBalance.transactions,biz:'all',asOf,from,refresh};
+ const integrated=render(views.Dashboard,{...props,consolidated:true},true,{3:'funds'});
+ assert.match(integrated,/사업자별 잔액 비중/);
+ assert.match(integrated,/표시할 잔액 비중이 없습니다/);
+ assert.doesNotMatch(integrated,/class="expense-list"/);
+ const overview=render(views.Dashboard,{...props,consolidated:false},true);
+ assert.match(overview,/주요 지출 과목/);
+ assert.match(overview,/class="expense-list"/);
+});
+
 test('통장별 잔액과 영업·내부이동 누계는 동일한 자료를 마스킹한다',()=>{
  const components=[[views.AccountBalances,{data,businesses,accounts:data.accounts,rows:data.transactions,asOf}],[views.OperatingSummary,{data,tx:data.transactions}],[views.TransferPositions,{data,links:[{out:data.transactions[2],incoming:data.transactions[3]}]}]];
  for(const [Component,props] of components){const off=render(Component,props,false);privateHtml(off,['123,457','987,653','333,337','123456789012']);assert.match(off,/합성 사업자 A/);}
@@ -83,12 +95,17 @@ test('월간 보고의 클릭 금액·ARIA·0·업종비교 비율을 함께 숨
  const off=render(views.MonthlyReportView,props,false),on=render(views.MonthlyReportView,props,true);
  privateHtml(off);assert.doesNotMatch(off,/aria-label="[^"]*\d[\d,]*원 근거 보기|\d+\.\d%|monthly-report-zero">0/);
  assert.match(off,/합성 사업자 A/);assert.match(off,/2026-11/);assert.match(on,/987,653원 근거 보기/);
+ assert.match(off,/role="group" aria-label="월간 보고 조회 월 선택"/);
+ assert.match(off,/aria-label="월간 보고 이전 달"/);
+ assert.match(off,/aria-label="월간 보고 다음 달"/);
+ assert.match(off,/aria-haspopup="dialog"/);
 });
 
 test('거래 표는 원본 내역·계좌·수수료를 숨기고 내보내기만 잠근다',()=>{
  const props={data,tx:data.transactions,biz:'all',refresh,range};
  const off=render(views.Transactions,props,false),on=render(views.Transactions,props,true);
  privateHtml(off);assert.match(off,/2026-11-06/);assert.match(off,/합성 거래처/);
+ assert.match(off,/role="region" aria-label="거래 내역 표" tabindex="0"/);
  assert.match(off,/<button[^>]*disabled=""[^>]*title="금액 표시를 켜면 내보낼 수 있습니다"/);assert.match(on,/87,231원/);
  const transaction=row('fee',{category_id:'internal',is_internal:true,transfer_fee_amount:503,transfer_fee_category_id:'fees'});
  privateHtml(render(views.TransferFeeBreakdown,{data,transaction},false),['122,954','503']);
@@ -106,7 +123,10 @@ test('미분류 묶음과 메모는 금액·계좌를 숨기고 분류 및 거�
  const notes=createMerchantNoteStore([],async()=>({})),queue=createClassificationQueue();
  const props={data:reviewData,biz:'all',refresh,notes,queue,onApplied:refresh};
  const off=render(views.ClassificationReview,props,false),on=render(views.ClassificationReview,props,true);
- privateHtml(off);assert.match(off,/미매핑/);assert.match(off,/1건/);assert.match(on,/87,231원/);notes.dispose();
+ privateHtml(off);assert.match(off,/미매핑/);assert.match(off,/1건/);assert.match(on,/87,231원/);
+ assert.match(off,/role="region" aria-label="거래처별 분류 표" tabindex="0"/);
+ assert.match(off,/조회 결과 전체 선택/);
+ notes.dispose();
 });
 
 test('대여·상환 양방향 누계·차액·메모를 원본 변경 없이 숨긴다',()=>{
@@ -136,6 +156,13 @@ test('Google 시트 미리보기와 업로드 기록은 금융 문자열을 숨�
  const forced={5:'a1',8:loaded,9:mapping,15:true},prior=JSON.stringify(loaded);
  const rawOff=render(views.UploadView,{data,biz:'all',refresh},false,forced),rawOn=render(views.UploadView,{data,biz:'all',refresh},true,forced);
  privateHtml(rawOff,['902341','908761','123456789012','64,321','67,891']);assert.match(rawOff,/금액 표시를 켜면 원본 미리보기를 확인할 수 있습니다/);assert.match(rawOn,/902341/);assert.equal(JSON.stringify(loaded),prior);
+ assert.match(rawOff,/aria-current="step"[^>]*>[^<]*<span[^>]*>2<\/span>거래 확인/);
+ assert.match(rawOff,/role="region" aria-label="가져올 거래 미리보기" tabindex="0"/);
+ const fileError=render(views.UploadView,{data,biz:'all',refresh},false,{5:'a1',6:[{},{}],20:'합성 오류 계좌 987654321098'});
+ assert.match(fileError,/role="alert">(?:<span>)?합성 오류 계좌 ••••••/);
+ assert.match(fileError,/다음 파일 열기/);
+ assert.match(fileError,/aria-current="step"[^>]*>[^<]*<span[^>]*>1<\/span>계좌·파일 선택/);
+ assert.doesNotMatch(fileError,/987654321098/);
 });
 
 test('설정의 잔액·유보액·제목·작업기록을 숨기고 백업 링크를 비활성화한다',()=>{
