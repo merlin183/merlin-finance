@@ -145,7 +145,7 @@ export function IncentiveBankReview({period,version,onSave,onAccessDenied}:{peri
  return <Panel title="은행 입출금 검토" className="incentive-bank-panel" action={<Button type="button" size="sm" disabled={syncing} onClick={()=>void sync()}>
   <RefreshCw size={15} className={syncing?'animate-spin':undefined} aria-hidden="true"/>{syncing?'은행 거래 조회 중…':'Clobe 최신 동기화'}
  </Button>}>
-  <div className="incentive-bank-review-body">
+  <div className="incentive-panel-body incentive-bank-review-body">
    <p className="incentive-intro">선택한 정산 기간의 입출금을 조회합니다. 직접 선택한 거래만 정산에 반영됩니다.</p>
    <p className="incentive-bank-metadata" role="status">{snapshot?<><time dateTime={snapshot.from}>{snapshot.from}</time> ~ <time dateTime={snapshot.to}>{snapshot.to}</time> · 조회 {snapshot.rows.length.toLocaleString('ko-KR')}건 · 정산 반영 {selectedCount.toLocaleString('ko-KR')}건</>:<>정산 반영 {selectedCount.toLocaleString('ko-KR')}건</>}</p>
    {error&&<p className="incentive-error" role="alert"><FinancialText value={error}/>{snapshot?' 마지막 조회 목록을 표시합니다.':''}</p>}

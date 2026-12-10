@@ -16,6 +16,9 @@
 .dashboard-view-options .picker { min-width: 0; max-width: 100%; }
 .dashboard-chart-panel { min-width: 0; }
 .dashboard-chart-panel .chart-legend { flex-wrap: wrap; }
+.dashboard-chart-panel .donut-legend > div { align-items: baseline; }
+.dashboard-chart-panel .donut-legend span { min-width: 0; overflow-wrap: anywhere; }
+.dashboard-chart-panel .donut-legend strong { flex-shrink: 0; text-align: right; }
 .dashboard-recent-panel .dashboard-recent-description { min-width: 12rem; max-width: 34rem; white-space: normal; overflow-wrap: anywhere; }
 .filterbar.analysis-filterbar { flex-wrap: wrap; }
 .analysis-filterbar > * { min-width: 0; max-width: 100%; }
@@ -27,6 +30,7 @@
   .analysis-section-picker .picker, .dashboard-view-options .picker { flex: 1 1 160px; }
   .dashboard-chart-panel .panel-head { flex-wrap: wrap; }
   .dashboard-chart-panel .chart-legend { justify-content: flex-start; }
+  .dashboard-chart-panel .donut-legend { padding-inline: 18px; }
   .dashboard-recent-panel .dashboard-recent-description { min-width: 9rem; }
 }
 @media print {

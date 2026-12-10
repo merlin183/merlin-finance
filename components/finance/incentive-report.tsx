@@ -158,7 +158,7 @@ export function IncentivePeriodReport({period,onEdit,bankReview}:{period:Incenti
      </tr>)}</tbody>
     </table>
    </div>
-   <div className="incentive-team-total">
+   <div className="incentive-panel-body incentive-team-total">
     <div><span>팀 전체 재원 · P × <FinancialValue value={percent(period.teamBps)}/></span><strong><FinancialValue value={amount(result.totals.teamPoolAmount)}/>{result.totals.teamPoolAmount!==null&&'원'}</strong></div>
     <div><span>개인 인센티브 + 팀 재원 합계</span><strong><FinancialValue value={amount(result.totals.totalAllocation)}/>{result.totals.totalAllocation!==null&&'원'}</strong></div>
     <p>개인별 팀 배분은 승인된 내역이 없으면 미정으로 표시합니다.</p>
@@ -223,7 +223,9 @@ export function IncentiveReportView(){
  const period=data?.periods.find(item=>item.id===periodId)??data?.periods.find(item=>item.from<=currentDate&&item.to>=currentDate)??data?.periods[0];
  return <div className="incentive-report">
   <Panel title={data?`${data.businessName} · 인센티브 정산`:'인센티브 정산'} action={<div className="incentive-toolbar">{period&&data&&<Picker label="정산 기간" value={period.id} onChange={setPeriodId} options={data.periods.map(item=>({value:item.id,label:item.label}))}/>}<Button type="button" variant="outline" size="sm" disabled={loading} onClick={()=>void load()}><RefreshCw size={15} className={loading?'animate-spin':''}/>자료 다시 조회</Button></div>}>
-   {loading&&!data?<p role="status">정산 자료를 불러오는 중…</p>:error?<p role="alert" className="incentive-error"><FinancialText value={error}/></p>:!period?<p>{forbidden?'이 자료를 볼 수 있는 계정으로 확인해주세요.':'등록된 정산 기간이 없습니다.'}</p>:<p className="incentive-intro">계약 기준과 입력 자료를 바탕으로 계산합니다. 급여·인센티브의 지급 승인을 뜻하지 않습니다.</p>}
+   <div className="incentive-panel-body incentive-intro">
+    {loading&&!data?<p role="status">정산 자료를 불러오는 중…</p>:error?<p role="alert" className="incentive-error"><FinancialText value={error}/></p>:!period?<p>{forbidden?'이 자료를 볼 수 있는 계정으로 확인해주세요.':'등록된 정산 기간이 없습니다.'}</p>:<p>계약 기준과 입력 자료를 바탕으로 계산합니다. 급여·인센티브의 지급 승인을 뜻하지 않습니다.</p>}
+   </div>
   </Panel>
   {period&&data&&<IncentivePeriodReport period={period} onEdit={(row,mode)=>setEditing({period,version:data.version,row,mode})} bankReview={
    <IncentiveBankReview key={period.id} period={period} version={data.version} onAccessDenied={denyAccess} onSave={async(version,rows)=>{
