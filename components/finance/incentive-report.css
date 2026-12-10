@@ -37,6 +37,8 @@
 .incentive-breakdown-section{display:grid;gap:8px}
 .incentive-breakdown-section-heading{font-size:13px;padding-bottom:8px;border-bottom:1px solid var(--border)}
 .incentive-breakdown-section-heading h3{font-weight:650}
+.incentive-breakdown-excluded .incentive-breakdown-section-heading,.incentive-breakdown-excluded del.incentive-breakdown-money{color:var(--destructive)}
+.incentive-breakdown-excluded del.incentive-breakdown-money{text-decoration:line-through}
 .incentive-breakdown-facts{display:grid;gap:4px;font-size:12px;color:var(--muted-foreground)}
 .incentive-breakdown-facts:empty{display:none}
 .incentive-breakdown-facts>div{display:flex;justify-content:space-between;align-items:baseline;gap:10px}

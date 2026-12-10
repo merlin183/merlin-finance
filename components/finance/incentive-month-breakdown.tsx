@@ -16,22 +16,23 @@ export function formatIncentiveAmount(value:DisplayAmount|null|undefined){
  return Object.is(whole,-0)?'0':whole.toLocaleString('ko-KR');
 }
 
-function Money({value}:{value:DisplayAmount}){
- return <strong className="incentive-breakdown-money"><FinancialValue value={formatIncentiveAmount(value)}/>원</strong>;
+function Money({value,excluded=false}:{value:DisplayAmount;excluded?:boolean}){
+ const Amount = excluded?'del':'strong';
+ return <Amount className="incentive-breakdown-money"><FinancialValue value={formatIncentiveAmount(value)}/>원</Amount>;
 }
 
 function Fact({label,value}:{label:string;value:DisplayAmount}){
  return <div><dt>{label}</dt><dd><Money value={value}/></dd></div>;
 }
 
-function SourceLines({lines}:{lines:IncentiveBreakdownLine[]}){
+function SourceLines({lines,excluded=false}:{lines:IncentiveBreakdownLine[];excluded?:boolean}){
  return <ul className="incentive-breakdown-lines">
   {lines.map((line,index)=><li key={index}>
    <div>
     <span><FinancialValue value={line.label}/></span>
     <small><FinancialValue value={line.source}/></small>
    </div>
-   <Money value={line.amount}/>
+   <Money value={line.amount} excluded={excluded}/>
   </li>)}
  </ul>;
 }
@@ -61,6 +62,7 @@ export function IncentiveMonthBreakdown({row,kind}:{row:Month;kind:DetailKind}){
  const total = revenue?row.revenue:row.eligibleCosts;
  const base = revenue?row.baseRevenue:row.baseEligibleCosts;
  const lines = row.breakdown?.[kind]??[];
+ const excludedCosts = revenue?[]:row.breakdown?.excludedCosts??[];
  const adjustments = row.adjustments.filter(item=>item.kind===kind);
  const adjustmentTotal = adjustments.reduce((sum,item)=>sum+item.amount,0);
  const difference = revenue?row.revenueBreakdownDifference:row.costBreakdownDifference;
@@ -91,6 +93,10 @@ export function IncentiveMonthBreakdown({row,kind}:{row:Month;kind:DetailKind}){
      <Money value={item.amount}/>
     </li>)}
    </ul>
+  </section>}
+  {excludedCosts.length>0&&<section className="incentive-breakdown-section incentive-breakdown-excluded" aria-label="인센티브 비용 제외">
+   <div className="incentive-breakdown-section-heading"><h3>인센티브 비용 제외</h3></div>
+   <SourceLines lines={excludedCosts} excluded/>
   </section>}
  </div>;
 }

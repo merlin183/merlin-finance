@@ -25,13 +25,19 @@ test('비공개 월별 근거는 허가된 장부의 사업자, 기간, 행 및 
  const otherOwner='10000000-0000-4000-8000-000000000002';
  const book=freeze({businessName:'합성 사업장',version:1,periods:[period()]});
  const breakdown={revenue:[{group:'정산',label:'합성 정산사',amount:1000,source:'합성 근거'}],cost:[]};
- const binding={periodId:book.periods[0].id,rowId:book.periods[0].rows[0].id,from:'2028-01-01',to:'2028-01-31',breakdown};
+ const legacyBinding={periodId:book.periods[0].id,rowId:book.periods[0].rows[0].id,from:'2028-01-01',to:'2028-01-31',breakdown};
+ const legacy=attachIncentiveBreakdowns(book,ownerId,JSON.stringify({ownerId,businessName:book.businessName,rows:[legacyBinding]}));
+ assert.deepEqual(legacy.periods[0].rows[0].breakdown,breakdown);
+ const excludedCosts=[{group:'세금',label:'합성 부가세 납부',amount:900,source:'합성 납부 증빙'}];
+ const binding={...legacyBinding,breakdown:{...breakdown,excludedCosts}};
  const config={ownerId,businessName:book.businessName,rows:[binding]};
  const raw=JSON.stringify(config);
  const attached=attachIncentiveBreakdowns(book,ownerId,raw);
- assert.deepEqual(attached.periods[0].rows[0].breakdown,breakdown);
+ assert.deepEqual(attached.periods[0].rows[0].breakdown,{...breakdown,excludedCosts});
  assert.equal(book.periods[0].rows[0].breakdown,undefined);
- assert.equal(calculateIncentiveSettlement(attached.periods[0]).totals.eligibleCosts,250);
+ const result=calculateIncentiveSettlement(attached.periods[0]);
+ assert.deepEqual(result.rows[0].breakdown?.excludedCosts,excludedCosts);
+ assert.equal(result.totals.eligibleCosts,250);
  assert.equal(attachIncentiveBreakdowns(book,otherOwner,raw),book);
  assert.equal(attachIncentiveBreakdowns(book,ownerId,'invalid json'),book);
  assert.equal(attachIncentiveBreakdowns(book,ownerId,JSON.stringify({...config,rows:[binding,binding]})),book);
@@ -198,6 +204,17 @@ test('자료가 없는 면의 차이와 항목이 기준액에 일치하는 0원
  assert.equal(legacy.costBreakdownDifference,null);
 });
 
+test('인정하지 않는 지출 내역은 월별 근거에 표시하며 손익과 개인·팀 배분에 영향을 주지 않는다',()=>{
+ const breakdown={revenue:[],cost:[{group:'운영비',label:'합성 운영비',amount:240,source:'합성 영수증'}]};
+ const row=sourceRow({breakdown});
+ const regular=calculateIncentiveSettlement(period({rows:[row]}));
+ const excludedCosts=[{group:'세금',label:'합성 부가세 납부',amount:900,source:'합성 납부 증빙'}];
+ const withEvidence=calculateIncentiveSettlement(freeze(period({rows:[{...row,breakdown:{...breakdown,excludedCosts}}]})));
+ assert.deepEqual(withEvidence,{
+  ...regular,rows:[{...regular.rows[0],breakdown:{...breakdown,excludedCosts}}],
+ });
+});
+
 test('월별 구성에는 출처가 있는 제한된 수의 부호 있는 원 단위 항목만 저장한다',()=>{
  const line={group:' 정산처 ',label:' 합성 내역 ',amount:-9999999999999,source:' 정산서 '};
  const parsed=incentiveRowSchema.parse({...sourceRow(),breakdown:{revenue:[line],cost:[]}});
@@ -205,6 +222,8 @@ test('월별 구성에는 출처가 있는 제한된 수의 부호 있는 원 �
  for(const invalid of [
   null,{revenue:[]},{revenue:[],cost:[],extra:true},
   {revenue:Array(121).fill(line),cost:[]},
+  {revenue:[],cost:[],excludedCosts:Array(121).fill(line)},
+  {revenue:[],cost:[],excludedCosts:[{...line,amount:0}]},
   ...[{group:' '},{group:'x'.repeat(81)},{label:''},{label:'x'.repeat(201)},
    {amount:0},{amount:1.2},{amount:10000000000000},{amount:-10000000000000},
    {source:' '},{source:'x'.repeat(121)},{extra:true}].map(patch=>({cost:[{...line,...patch}],revenue:[]})),

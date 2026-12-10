@@ -130,13 +130,32 @@ test('월별 비용 상세는 계정과목 소계와 세부 근거를 펼치고 
  assert.match(hidden,/은행 거래 반영/);
 });
 
+test('비용 제외 항목은 취소선과 근거를 보여주고 월별 인정 비용에 합산하지 않는다',()=>{
+ const input=period();
+ input.rows[0].breakdown={revenue:[],cost:[
+  {group:'합성 인정 계정',label:'합성 인정 비용',amount:400000,source:'합성 인정 근거'},
+ ],excludedCosts:[
+  {group:'합성 미인정 계정',label:'합성 미인정 비용',amount:345821,source:'합계에서 제외한 합성 근거 345,821원'},
+ ]};
+ const row=settlement.calculateIncentiveSettlement(input).rows[0];
+ const visible=render(breakdown.IncentiveMonthBreakdown,{row,kind:'cost'});
+ assert.match(visible,/<strong class="incentive-breakdown-money">400,000원<\/strong>/);
+ assert.match(visible,/class="incentive-breakdown-section incentive-breakdown-excluded" aria-label="인센티브 비용 제외"[\s\S]*?<h3>인센티브 비용 제외<\/h3>[\s\S]*?합성 미인정 비용[\s\S]*?합계에서 제외한 합성 근거[\s\S]*?<del class="incentive-breakdown-money">345,821원<\/del>/);
+ assert.doesNotMatch(visible,/745,821|기준액 차이/);
+
+ const hidden=render(breakdown.IncentiveMonthBreakdown,{row,kind:'cost'},false);
+ assert.match(hidden,/<h3>인센티브 비용 제외<\/h3>[\s\S]*?<del class="incentive-breakdown-money"><span[^>]*data-financial-masked="true"/);
+ assert.doesNotMatch(hidden,/345,821|합성 미인정 비용|합계에서 제외한 합성 근거/);
+ assert.doesNotMatch(render(breakdown.IncentiveMonthBreakdown,{row,kind:'revenue'}),/인센티브 비용 제외|345,821/);
+});
+
 test('세부 자료가 없는 월은 저장된 기준액과 추가 금액만 보여준다',()=>{
  const input=period();
  input.rows[0].adjustments=[{id:'manual-cost',kind:'cost',amount:278003,note:'정산 비용 근거'}];
  const row=settlement.calculateIncentiveSettlement(input).rows[0];
  const html=render(breakdown.IncentiveMonthBreakdown,{row,kind:'cost'});
  for(const value of ['기준 비용','400,000','기준 비용의 세부 자료가 등록되지 않았습니다','추가 비용','278,003','정산 비용 근거','678,003'])assert.ok(html.includes(value),value);
- assert.doesNotMatch(html,/기준액 차이|분리한 부가세/);
+ assert.doesNotMatch(html,/기준액 차이|분리한 부가세|인센티브 비용 제외/);
 });
 
 test('추가 입력창은 별도 필드와 기존 추가 내역을 표시하고 원본 수정 필드를 열지 않는다',()=>{

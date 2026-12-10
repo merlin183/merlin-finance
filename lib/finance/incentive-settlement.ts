@@ -68,6 +68,8 @@ const breakdownLineSchema=z.object({
 export const incentiveBreakdownSchema=z.object({
  revenue:z.array(breakdownLineSchema).max(120),
  cost:z.array(breakdownLineSchema).max(120),
+ // Display evidence for payments excluded from the settlement calculation.
+ excludedCosts:z.array(breakdownLineSchema).max(120).optional(),
 }).strict();
 export type IncentiveBreakdownLine=z.infer<typeof breakdownLineSchema>;
 export type IncentiveBreakdown=z.infer<typeof incentiveBreakdownSchema>;
