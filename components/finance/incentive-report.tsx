@@ -11,6 +11,7 @@ import {addDays,today} from '@/lib/finance/format';
 import {Panel,Picker} from './common';
 import {FinancialInput,FinancialText,FinancialTextarea,FinancialValue,useFinancialVisibility} from './financial-visibility';
 import {IncentiveBankReview} from './incentive-bank-review';
+import {IncentivePdfExport} from './incentive-pdf-export';
 import {formatIncentiveAmount as amount,MonthlyIncentiveAmount} from './incentive-month-breakdown';
 import './incentive-report.css';
 
@@ -222,7 +223,10 @@ export function IncentiveReportView(){
  const currentDate=today();
  const period=data?.periods.find(item=>item.id===periodId)??data?.periods.find(item=>item.from<=currentDate&&item.to>=currentDate)??data?.periods[0];
  return <div className="incentive-report">
-  <Panel title={data?`${data.businessName} · 인센티브 정산`:'인센티브 정산'} action={<div className="incentive-toolbar">{period&&data&&<Picker label="정산 기간" value={period.id} onChange={setPeriodId} options={data.periods.map(item=>({value:item.id,label:item.label}))}/>}<Button type="button" variant="outline" size="sm" disabled={loading} onClick={()=>void load()}><RefreshCw size={15} className={loading?'animate-spin':''}/>자료 다시 조회</Button></div>}>
+  <Panel title={data?`${data.businessName} · 인센티브 정산`:'인센티브 정산'} action={<div className="incentive-toolbar">{period&&data&&<>
+   <Picker label="정산 기간" value={period.id} onChange={setPeriodId} options={data.periods.map(item=>({value:item.id,label:item.label}))}/>
+   <IncentivePdfExport key={`${period.id}:${data.version}`} businessName={data.businessName} period={period} disabled={loading||!!error}/>
+  </>}<Button type="button" variant="outline" size="sm" disabled={loading} onClick={()=>void load()}><RefreshCw size={15} className={loading?'animate-spin':''}/>자료 다시 조회</Button></div>}>
    <div className="incentive-panel-body incentive-intro">
     {loading&&!data?<p role="status">정산 자료를 불러오는 중…</p>:error?<p role="alert" className="incentive-error"><FinancialText value={error}/></p>:!period?<p>{forbidden?'이 자료를 볼 수 있는 계정으로 확인해주세요.':'등록된 정산 기간이 없습니다.'}</p>:<p>계약 기준과 입력 자료를 바탕으로 계산합니다. 급여·인센티브의 지급 승인을 뜻하지 않습니다.</p>}
    </div>
