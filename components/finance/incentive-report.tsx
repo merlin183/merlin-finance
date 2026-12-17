@@ -136,17 +136,33 @@ function MonthlyAllocationCell({value,amountsVisible}:{value:MonthlyAllocationAm
 function MonthlyAllocationReport({result,amountsVisible}:{result:IncentiveSettlementResult;amountsVisible:boolean}){
  const months=result.monthlyAllocations;
  if(!months.length)return null;
- return <Panel title="월별 인센티브" subtitle="위는 직전 산출 대비 증감, 아래는 누적액입니다. 단위는 원입니다.">
+ return <Panel title="월별 인센티브" subtitle="단위 원 · 인센티브는 위에 증감, 아래에 누적액 표시">
   <div className="incentive-table-scroll incentive-allocation-table" role="region" tabIndex={0} aria-label="월별 인센티브 산출표">
    <table>
     <thead><tr>
-     <th scope="col">대상</th>
+     <th scope="col">구분</th>
      {months.map(month=><th key={month.month} scope="col">
       <strong>{month.month.slice(0,4)}년 {Number(month.month.slice(5))}월</strong>
       <small><time dateTime={month.through}>{month.through.slice(5).replace('-','.')}</time>까지</small>
       {month.includesEarlierMonth&&<small>여러 달에 걸친 자료 포함</small>}
      </th>)}
     </tr></thead>
+    <tbody className="incentive-monthly-financials">
+     <tr><th scope="row">매출<small>부가세 제외</small></th>
+      {months.map(month=><td key={month.month}><FinancialValue value={amount(month.revenue)}/></td>)}
+     </tr>
+     <tr><th scope="row">인정 비용</th>
+      {months.map(month=><td key={month.month}><FinancialValue value={amount(month.eligibleCosts)}/></td>)}
+     </tr>
+     <tr><th scope="row">차감 후 이익</th>
+      {months.map(month=>{
+       const profit=amount(month.profit);
+       return <td key={month.month} className={amountsVisible&&profit.startsWith('-')?'incentive-negative':undefined}>
+        <FinancialValue value={profit}/>
+       </td>;
+      })}
+     </tr>
+    </tbody>
     <tbody>
      {result.people.map((person,index)=><tr key={person.id}>
       <th scope="row"><FinancialText value={person.label}/></th>

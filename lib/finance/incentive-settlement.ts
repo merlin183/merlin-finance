@@ -196,29 +196,31 @@ export function isIncentiveBankDraft(row:IncentiveRow){
 type MonthlyAllocationAmount={change:string;cumulative:string};
 type MonthlyAllocation={
  month:string;through:string;includesEarlierMonth:boolean;
+ revenue:IncentiveExactAmount;eligibleCosts:number;profit:IncentiveExactAmount;
  personal:MonthlyAllocationAmount[];team:MonthlyAllocationAmount;total:MonthlyAllocationAmount;
 };
 
 function monthlyAllocations(period:IncentivePeriod,orderedRows:IncentiveRow[]):MonthlyAllocation[]{
- const byMonth=new Map<string,{through:string;profit:Fraction;includesEarlierMonth:boolean}>();
+ const byMonth=new Map<string,{through:string;revenue:Fraction;costs:bigint;includesEarlierMonth:boolean}>();
  for(const row of orderedRows){
   if(isIncentiveBankDraft(row)&&!row.adjustments?.length)continue;
   // A row spanning multiple months contains a single total. Keep it together in its closing month.
   const month=row.to.slice(0,7),prior=byMonth.get(month);
   const {revenue,costs}=rowAmounts(row);
-  const profit=add(revenue,fraction(-costs));
-  byMonth.set(month,{through:row.to,profit:prior?add(prior.profit,profit):profit,
+  byMonth.set(month,{through:row.to,revenue:prior?add(prior.revenue,revenue):revenue,costs:(prior?.costs??ZERO)+costs,
    includesEarlierMonth:!!prior?.includesEarlierMonth||row.from.slice(0,7)!==month});
  }
  let profit=fraction(ZERO),previous=distribution(profit,period);
  const amounts=(current:bigint,prior:bigint)=>({change:String(current-prior),cumulative:String(current)});
  return Array.from(byMonth,([month,entry])=>{
-  profit=add(profit,entry.profit);
+  const monthProfit=add(entry.revenue,fraction(-entry.costs));
+  profit=add(profit,monthProfit);
   const current=distribution(profit,period);
   const personal=current.personal.map((value,index)=>amounts(value,previous.personal[index]));
   const team=amounts(current.teamPool,previous.teamPool),total=amounts(current.totalAllocation,previous.totalAllocation);
   previous=current;
-  return {month,through:entry.through,includesEarlierMonth:entry.includesEarlierMonth,personal,team,total};
+  return {month,through:entry.through,includesEarlierMonth:entry.includesEarlierMonth,
+   revenue:exactAmount(entry.revenue),eligibleCosts:checkedMoney(entry.costs),profit:exactAmount(monthProfit),personal,team,total};
  });
 }
 

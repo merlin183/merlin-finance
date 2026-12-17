@@ -35,8 +35,11 @@ body:has(.incentive-pdf-dialog) [data-slot="dialog-overlay"]{background:var(--ba
 .incentive-allocation-table thead th strong{display:block;font-size:14px;color:var(--foreground);white-space:nowrap}
 .incentive-allocation-table tfoot tr>*{background:var(--muted);border-bottom:0}
 .incentive-allocation-table thead tr>:first-child,.incentive-allocation-table tfoot tr>:first-child{background:var(--muted)}
+.incentive-allocation-table .incentive-monthly-financials tr>*{padding-block:7px;background:color-mix(in srgb,var(--muted) 55%,var(--card))}
+.incentive-monthly-financials td{white-space:nowrap}
+.incentive-allocation-table .incentive-monthly-financials tr:last-child>*{border-bottom-width:2px;font-weight:600}
 .incentive-monthly-allocation-amount{white-space:nowrap}
-.incentive-monthly-allocation-amount .incentive-negative{color:var(--destructive)}
+.incentive-allocation-table .incentive-negative{color:var(--destructive)}
 .incentive-mobile-label{display:none}
 .incentive-breakdown-trigger{display:inline-flex;align-items:center;gap:4px;min-height:30px;margin:2px -3px 0 0;padding:4px 6px;color:var(--primary);font-size:12px;white-space:nowrap;cursor:pointer;border-radius:4px}
 .incentive-breakdown-trigger:hover{background:var(--accent);text-decoration:underline}

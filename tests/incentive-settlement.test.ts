@@ -270,20 +270,31 @@ test('자료가 있는 날짜와 없는 날짜·초안 검토 상태를 구분�
  assert.equal(gap.coverage.complete,false);
 });
 
-test('월별 증감은 월별 독립 반올림이 아닌 계약 누적액의 차이이며 적자로 내려가면 배분은 0원까지 줄어든다',()=>{
+test('월별 손익은 부가세와 추가 내역을 한 번 반영하고 월별 증감은 계약 누적 산출의 차이로 계산한다',()=>{
  const result=calculateIncentiveSettlement(period({basisBps:10000,teamBps:5000,
   people:[{id:'sole',label:'합성 대상',personalBps:5000}],
   rows:[
    sourceRow({id:'march',from:'2028-03-01',to:'2028-03-15',revenue:'0',eligibleCosts:2}),
    sourceRow({id:'jan',revenue:'0.5',eligibleCosts:0}),
    sourceRow({id:'feb-late',from:'2028-02-11',to:'2028-02-29',revenue:'0.2',eligibleCosts:0}),
-   sourceRow({id:'feb-early',from:'2028-02-01',to:'2028-02-10',revenue:'0.3',eligibleCosts:0}),
+   sourceRow({id:'feb-early',from:'2028-02-01',to:'2028-02-10',revenue:'0.33',eligibleCosts:0,
+    revenueBasis:{kind:'gross-vat-inclusive',vatBps:1000},adjustments:[
+     {id:'synthetic-sale',kind:'revenue',amount:1,note:'합성 추가 매출'},
+     {id:'synthetic-expense',kind:'cost',amount:1,note:'합성 추가 비용'},
+    ],
+   }),
   ],
  }));
  const months=result.monthlyAllocations;
  assert.deepEqual(months.map(month=>[month.month,month.through]),[
   ['2028-01','2028-01-31'],['2028-02','2028-02-29'],['2028-03','2028-03-15'],
  ]);
+ assert.deepEqual(months.map(month=>[month.revenue.decimal,month.eligibleCosts,month.profit.decimal]),[
+  ['0.5',0,'0.5'],['1.5',1,'0.5'],['0',2,'-2'],
+ ]);
+ assert.equal(result.totals.revenue?.decimal,'2');
+ assert.equal(result.totals.eligibleCosts,3);
+ assert.equal(result.totals.profit?.decimal,'-1');
  const expected=[{change:'0',cumulative:'0'},{change:'1',cumulative:'1'},{change:'-1',cumulative:'0'}];
  assert.deepEqual(months.map(month=>month.personal[0]),expected);
  assert.deepEqual(months.map(month=>month.team),expected);
