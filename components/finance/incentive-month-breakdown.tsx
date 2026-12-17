@@ -2,7 +2,7 @@
 
 import {ChevronRight} from 'lucide-react';
 import {Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger} from '@/components/ui/dialog';
-import type {IncentiveAdjustment, IncentiveBreakdownLine, IncentiveExactAmount, IncentiveSettlementResult} from '@/lib/finance/incentive-settlement';
+import {calculateIncentiveRevenueAttribution,type IncentiveAdjustment,type IncentiveBreakdownLine,type IncentiveExactAmount,type IncentiveSettlementResult} from '@/lib/finance/incentive-settlement';
 import {FinancialValue} from './financial-visibility';
 
 type Month = IncentiveSettlementResult['rows'][number];
@@ -10,10 +10,11 @@ type DetailKind = 'revenue' | 'cost';
 type AllocationMonth = IncentiveSettlementResult['monthlyAllocations'][number];
 type DisplayAmount = number | bigint | IncentiveExactAmount;
 const names = {revenue:'매출', cost:'비용'};
+const wholeRevenue=(value:IncentiveExactAmount|null)=>value?BigInt(value.numerator)/BigInt(value.denominator):BigInt(0);
 
 export function formatIncentiveAmount(value:DisplayAmount|null|undefined){
  if(value===null||value===undefined)return '자료 없음';
- const whole=typeof value==='number'?Math.trunc(value):typeof value==='bigint'?value:BigInt(value.numerator)/BigInt(value.denominator);
+ const whole=typeof value==='number'?Math.trunc(value):typeof value==='bigint'?value:wholeRevenue(value);
  return Object.is(whole,-0)?'0':whole.toLocaleString('ko-KR');
 }
 
@@ -152,23 +153,42 @@ export function IncentiveMonthlyCostBreakdown({total,rows}:{total:number;rows:Mo
  </div>;
 }
 
-export function MonthlyIncentiveCostAmount({month,rows}:{month:AllocationMonth;rows:Month[]}){
+export function IncentiveMonthlyRevenueBreakdown({total,rows}:{total:IncentiveExactAmount;rows:Month[]}){
+ const {toss,nonToss,unclassified}=calculateIncentiveRevenueAttribution(rows);
+ const wholeDifference=wholeRevenue(total)-wholeRevenue(toss)-wholeRevenue(nonToss)-wholeRevenue(unclassified);
+ const channels=[{label:'토스 매출',value:toss},{label:'토스 외 매출',value:nonToss}];
+ return <div className="incentive-breakdown-body" role="region" aria-label="월별 매출 상세 내역" tabIndex={0}>
+  <div className="incentive-breakdown-total"><span>매출 총액<small>부가세 제외</small></span><Money value={total}/></div>
+  <dl className="incentive-breakdown-facts incentive-source-split">
+   {channels.map(({label,value})=>value?<Fact key={label} label={label} value={value}/>:<div key={label}>
+    <dt>{label}</dt><dd>미확인</dd>
+   </div>)}
+   {unclassified&&<Fact label="채널 미확인" value={unclassified}/>}
+   {wholeDifference!==BigInt(0)&&<Fact label="원 미만 표시 차이" value={wholeDifference}/>}
+  </dl>
+ </div>;
+}
+
+export function MonthlyIncentiveBreakdownAmount({month,rows,kind}:{month:AllocationMonth;rows:Month[];kind:DetailKind}){
+ const label=kind==='revenue'?'매출':'인정 비용';
+ const total=kind==='revenue'?month.revenue:month.eligibleCosts;
  const monthLabel=`${month.month.slice(0,4)}년 ${Number(month.month.slice(5))}월`;
  const start=rows[0]?.from??`${month.month}-01`;
  return <Dialog>
   <DialogTrigger asChild>
-   <button type="button" className="incentive-breakdown-trigger incentive-monthly-cost-trigger">
-    <span className="sr-only">{monthLabel} 인정 비용 </span>
-    <FinancialValue value={formatIncentiveAmount(month.eligibleCosts)}/>
+   <button type="button" className="incentive-breakdown-trigger incentive-monthly-breakdown-trigger">
+    <span className="sr-only">{monthLabel} {label} </span>
+    <FinancialValue value={formatIncentiveAmount(total)}/>
     <span className="sr-only"> 내역 보기</span><ChevronRight size={13} aria-hidden="true"/>
    </button>
   </DialogTrigger>
   <DialogContent className="incentive-breakdown-dialog">
    <DialogHeader className="incentive-breakdown-header">
-    <DialogTitle>{monthLabel} 인정 비용 구성</DialogTitle>
+    <DialogTitle>{monthLabel} {label} 구성</DialogTitle>
     <DialogDescription><time dateTime={start}>{start}</time> ~ <time dateTime={month.through}>{month.through}</time></DialogDescription>
    </DialogHeader>
-   <IncentiveMonthlyCostBreakdown total={month.eligibleCosts} rows={rows}/>
+   {kind==='revenue'?<IncentiveMonthlyRevenueBreakdown total={month.revenue} rows={rows}/>
+    :<IncentiveMonthlyCostBreakdown total={month.eligibleCosts} rows={rows}/>}
   </DialogContent>
  </Dialog>;
 }

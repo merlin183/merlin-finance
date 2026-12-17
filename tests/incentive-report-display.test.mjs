@@ -72,13 +72,41 @@ test('상단 월별 인센티브 표에 월 손익과 대상자별 증감·누�
  const financials=monthly.slice(monthly.indexOf('class="incentive-monthly-financials"'),monthly.indexOf('</tbody>'));
  assert.match(financials,/매출<small>부가세 제외<\/small>.*1,000,000.*300,000/);
  assert.match(financials,/인정 비용<\/th>.*400,000.*100,000/);
- assert.match(financials,/<button[^>]*incentive-monthly-cost-trigger[^>]*>.*2028년 2월 인정 비용 .*100,000.*내역 보기/);
+ assert.match(financials,/<button[^>]*incentive-monthly-breakdown-trigger[^>]*>.*2028년 1월 매출 .*1,000,000.*내역 보기/);
+ assert.match(financials,/<button[^>]*incentive-monthly-breakdown-trigger[^>]*>.*2028년 2월 인정 비용 .*100,000.*내역 보기/);
  assert.match(financials,/차감 후 이익<\/th>.*600,000.*<td class="incentive-negative">.*-100,000/);
  assert.match(monthly,/<th scope="row">.*?합성 구성원 A/);
  for(const value of ['2028-02-13','팀 전체 재원','+84,000','-14,000','70,000','누적','incentive-negative'])assert.ok(monthly.includes(value),value);
  const hidden=render(views.IncentivePeriodReport,{period:input},false);
  assert.match(hidden,/월별 인센티브 산출표/);
  assert.doesNotMatch(hidden,/[+-](84|14|100),000|[346]00,000|1,000,000|70,000|incentive-negative/);
+});
+
+test('월 매출 상세는 토스와 토스 외 순매출, 원 미만 표시 차이, 미확인 근거를 구분한다',()=>{
+ const input=period();
+ input.rows[0].revenue='10';
+ const source={group:'합성 채널',label:'합성 매출',source:'합성 원본',amount:5};
+ input.rows[0].breakdown={revenue:[{...source,channel:'toss'},{...source,channel:'non-toss'}],cost:[]};
+ const renderBreakdown=(input,visible=true)=>{
+  const result=settlement.calculateIncentiveSettlement(input);
+  return render(breakdown.IncentiveMonthlyRevenueBreakdown,{total:result.monthlyAllocations[0].revenue,rows:result.rows},visible);
+ };
+ const visible=renderBreakdown(input);
+ assert.match(visible,/매출 총액<small>부가세 제외<\/small>.*9원/);
+ assert.match(visible,/토스 매출<\/dt><dd>.*?>4원/);
+ assert.match(visible,/토스 외 매출<\/dt><dd>.*?>4원/);
+ assert.match(visible,/원 미만 표시 차이<\/dt><dd>.*?>1원/);
+ assert.doesNotMatch(visible,/채널 미확인/);
+
+ input.rows[0].breakdown.revenue=[{...source,channel:'non-toss'},source];
+ const partial=renderBreakdown(input);
+ assert.match(partial,/토스 매출<\/dt><dd>미확인<\/dd>/);
+ assert.match(partial,/토스 외 매출<\/dt><dd>.*?>4원/);
+ assert.match(partial,/채널 미확인<\/dt><dd>.*?>4원/);
+ const hidden=renderBreakdown(input,false);
+ assert.match(hidden,/토스 외 매출<\/dt><dd>.*?data-financial-masked="true"/);
+ assert.match(hidden,/채널 미확인/);
+ assert.doesNotMatch(hidden,/>[149]원</);
 });
 
 test('월 인정 비용은 여러 기간의 과목과 실제 추가 비용을 한 번 합산하고 미분류·제외·기준액 차이를 표시한다',()=>{

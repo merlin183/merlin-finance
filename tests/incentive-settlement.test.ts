@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {attachIncentiveBreakdowns} from '../lib/finance/incentive-breakdown-source';
-import {calculateIncentiveSettlement,INCENTIVE_BANK_DRAFT_PREFIX,INCENTIVE_BANK_DRAFT_SOURCE,incentivePeriodSchema,incentiveRowSchema,type IncentivePeriod,type IncentiveRow} from '../lib/finance/incentive-settlement';
+import {calculateIncentiveRevenueAttribution,calculateIncentiveSettlement,INCENTIVE_BANK_DRAFT_PREFIX,INCENTIVE_BANK_DRAFT_SOURCE,incentivePeriodSchema,incentiveRowSchema,type IncentivePeriod,type IncentiveRow} from '../lib/finance/incentive-settlement';
 
 const sourceRow=(patch:Partial<IncentiveRow>={}):IncentiveRow=>({
  id:'synthetic-source',from:'2028-01-01',to:'2028-01-31',revenue:'1000',eligibleCosts:250,
@@ -238,6 +238,59 @@ test('추가 비용 분류는 항목 식별자와 표시용 과목·이름만 �
  assert.equal(incentiveRowSchema.safeParse(input).success,true);
  for(const groups of [[{...mapping,amount:100}],[mapping,mapping],[{...mapping,group:' '}],[{...mapping,label:''}]]){
   assert.equal(incentiveRowSchema.safeParse({...input,breakdown:{...input.breakdown,costAdjustmentGroups:groups}}).success,false);
+ }
+});
+
+test('확인된 매출 채널은 기준액의 부가세를 분리하고 실제 순액 조정과 미확인 잔액을 합산한다',()=>{
+ const first=sourceRow({revenue:'11',revenueBasis:{kind:'gross-vat-inclusive',vatBps:1000},eligibleCosts:0,
+  to:'2028-01-20',breakdown:{revenue:[
+   {group:'합성 채널 A',label:'승인 합성',source:'합성 원본',amount:6,channel:'toss'},
+   {group:'합성 채널 A',label:'환불 합성',source:'합성 원본',amount:-1,channel:'toss'},
+   {group:'합성 채널 B',label:'승인 합성',source:'합성 원본',amount:4,channel:'non-toss'},
+   {group:'합성 채널',label:'근거 합성',source:'합성 원본',amount:2},
+  ],cost:[],revenueAdjustmentChannels:[
+   {id:'approved-net',channel:'non-toss'},
+   {id:'excluded-cost',channel:'non-toss'},
+   {id:'deleted-revenue',channel:'toss'},
+  ]},adjustments:[
+   {id:'approved-net',kind:'revenue',amount:7,note:'합성 순액'},
+   {id:'unknown-net',kind:'revenue',amount:4,note:'합성 미확인 순액'},
+   {id:'excluded-cost',kind:'cost',amount:100,note:'합성 비용'},
+  ],
+ });
+ const second=sourceRow({id:'second',from:'2028-01-21',to:'2028-01-31',revenue:'1',eligibleCosts:0,
+  breakdown:{revenue:[{group:'합성 채널 A',label:'둘째 원본',source:'합성 원본',amount:1,channel:'toss'}],cost:[]},
+ });
+ const result=calculateIncentiveSettlement(period({rows:[first,second]}));
+ assert.equal(result.monthlyAllocations[0].revenue.decimal,'22');
+ assert.deepEqual(calculateIncentiveRevenueAttribution(result.rows),{
+  toss:{numerator:'61',denominator:'11',decimal:'5.545455'},
+  nonToss:{numerator:'117',denominator:'11',decimal:'10.636364'},
+  unclassified:{numerator:'64',denominator:'11',decimal:'5.818182'},
+ });
+});
+
+test('원본 전체 채널은 보존된 기준액과 정확히 일치하고 세부행이 없을 때만 적용한다',()=>{
+ const tagged=sourceRow({revenue:'99.512345',breakdown:{revenue:[],cost:[],
+  revenueBaseChannel:{channel:'toss',expectedSourceRevenue:'99.512345'},
+ }});
+ const exact=calculateIncentiveRevenueAttribution(calculateIncentiveSettlement(period({rows:[tagged]})).rows);
+ assert.equal(exact.toss?.decimal,'99.512345');
+ assert.equal(exact.nonToss?.decimal,'0');
+ assert.equal(exact.unclassified,null);
+ const legacy=sourceRow({revenue:'100',breakdown:{revenue:[],cost:[],
+  revenueBaseChannel:{channel:'non-toss',expectedSourceRevenue:'100.00'},
+ }});
+ const compatible=calculateIncentiveRevenueAttribution(calculateIncentiveSettlement(period({rows:[legacy]})).rows);
+ assert.equal(compatible.nonToss?.decimal,'100');
+ const withLine={...tagged,breakdown:{...tagged.breakdown!,revenue:[
+  {group:'합성 채널',label:'기존 합성 자료',source:'합성 근거',amount:70},
+ ]}};
+ for(const row of [{...tagged,revenue:'99.512346'},withLine]){
+  const changed=calculateIncentiveRevenueAttribution(calculateIncentiveSettlement(period({rows:[row]})).rows);
+  assert.equal(changed.toss,null);
+  assert.equal(changed.nonToss,null);
+  assert.equal(changed.unclassified?.decimal,row.revenue);
  }
 });
 

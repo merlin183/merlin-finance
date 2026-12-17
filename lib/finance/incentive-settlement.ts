@@ -65,8 +65,10 @@ const breakdownLineSchema=z.object({
  amount:z.number().int().min(-9999999999999).max(9999999999999).refine(value=>value!==0),
  source:z.string().trim().min(1).max(120),
 }).strict();
+const revenueChannelSchema=z.enum(['toss','non-toss']);
+type RevenueChannel=z.infer<typeof revenueChannelSchema>;
 export const incentiveBreakdownSchema=z.object({
- revenue:z.array(breakdownLineSchema).max(120),
+ revenue:z.array(breakdownLineSchema.extend({channel:revenueChannelSchema.optional()})).max(120),
  cost:z.array(breakdownLineSchema).max(120),
  // Display evidence for payments excluded from the settlement calculation.
  excludedCosts:z.array(breakdownLineSchema).max(120).optional(),
@@ -76,6 +78,9 @@ export const incentiveBreakdownSchema=z.object({
   group:z.string().trim().min(1).max(80),
   label:z.string().trim().min(1).max(200),
  }).strict()).max(50).refine(groups=>new Set(groups.map(group=>group.id)).size===groups.length).optional(),
+ revenueAdjustmentChannels:z.array(z.object({id:identitySchema,channel:revenueChannelSchema}).strict())
+  .max(50).refine(items=>new Set(items.map(item=>item.id)).size===items.length).optional(),
+ revenueBaseChannel:z.object({channel:revenueChannelSchema,expectedSourceRevenue:revenueSchema}).strict().optional(),
 }).strict();
 export type IncentiveBreakdownLine=z.infer<typeof breakdownLineSchema>;
 export type IncentiveBreakdown=z.infer<typeof incentiveBreakdownSchema>;
@@ -127,9 +132,13 @@ export type IncentivePeriod=z.infer<typeof periodFields>;
 export const INCENTIVE_BANK_DRAFT_PREFIX='bank-draft:';
 export const INCENTIVE_BANK_DRAFT_SOURCE='Clobe 은행 거래 검토';
 
+function sourceRevenueAfterVat(original:Fraction,basis:IncentiveRow['revenueBasis']){
+ return basis?multiply(original,BPS,BPS+BigInt(basis.vatBps)):original;
+}
+
 function rowAmounts(row:IncentiveRow){
  const originalRevenue=decimalFraction(row.revenue);
- const netRevenue=row.revenueBasis?multiply(originalRevenue,BPS,BPS+BigInt(row.revenueBasis.vatBps)):originalRevenue;
+ const netRevenue=sourceRevenueAfterVat(originalRevenue,row.revenueBasis);
  let addedRevenue=ZERO,costs=BigInt(row.eligibleCosts);
  for(const adjustment of row.adjustments??[]){
   if(adjustment.kind==='revenue')addedRevenue+=BigInt(adjustment.amount);
@@ -275,6 +284,49 @@ export type IncentiveSettlementResult={
   revenueBasis?:IncentiveRow['revenueBasis'];
   status:IncentiveRow['status'];source:string;note:string;adjustments:IncentiveAdjustment[]}[];
 };
+
+/** Evidence accounts for the saved net revenue. Unmatched balances can be signed. */
+export function calculateIncentiveRevenueAttribution(rows:IncentiveSettlementResult['rows']){
+ const zero=fraction(ZERO);
+ const channels:Record<RevenueChannel,Fraction|null>={toss:null,'non-toss':null};
+ let unclassified=zero,hasUnclassified=false;
+ const addChannel=(channel:RevenueChannel,value:Fraction)=>{
+  channels[channel]=add(channels[channel]??zero,value);
+ };
+ for(const row of rows){
+  let classifiedBase=zero;
+  const lines=row.breakdown?.revenue??[];
+  for(const line of lines){
+   if(!line.channel){hasUnclassified=true;continue;}
+   const value=sourceRevenueAfterVat(fraction(BigInt(line.amount)),row.revenueBasis);
+   addChannel(line.channel,value);
+   classifiedBase=add(classifiedBase,value);
+  }
+  const base=fraction(BigInt(row.baseRevenue.numerator),BigInt(row.baseRevenue.denominator));
+  const mappedBase=row.breakdown?.revenueBaseChannel;
+  if(!lines.length&&mappedBase){
+   const expected=decimalFraction(mappedBase.expectedSourceRevenue);
+   if(String(expected.numerator)===row.sourceRevenue.numerator&&String(expected.denominator)===row.sourceRevenue.denominator){
+    addChannel(mappedBase.channel,base);
+    classifiedBase=base;
+   }
+  }
+  const residual=add(base,multiply(classifiedBase,-ONE));
+  unclassified=add(unclassified,residual);
+  if(residual.numerator!==ZERO)hasUnclassified=true;
+
+  const classifiedAdjustments=new Map(row.breakdown?.revenueAdjustmentChannels?.map(item=>[item.id,item.channel]));
+  for(const adjustment of row.adjustments){
+   if(adjustment.kind!=='revenue')continue;
+   const channel=classifiedAdjustments.get(adjustment.id),value=fraction(BigInt(adjustment.amount));
+   if(channel)addChannel(channel,value);
+   else{unclassified=add(unclassified,value);hasUnclassified=true;}
+  }
+ }
+ const channelAmount=(value:Fraction|null)=>value?exactAmount(value):hasUnclassified?null:exactAmount(zero);
+ return {toss:channelAmount(channels.toss),nonToss:channelAmount(channels['non-toss']),
+  unclassified:hasUnclassified?exactAmount(unclassified):null};
+}
 
 /** Management preview only. Uses the full selected period's Q=R-E, including
  * loss intervals. No cross-period carry, employee eligibility approval, team

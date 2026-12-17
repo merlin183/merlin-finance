@@ -12,7 +12,7 @@ import {Panel,Picker} from './common';
 import {FinancialInput,FinancialText,FinancialTextarea,FinancialValue,useFinancialVisibility} from './financial-visibility';
 import {IncentiveBankReview} from './incentive-bank-review';
 import {IncentivePdfExport} from './incentive-pdf-export';
-import {formatIncentiveAmount as amount,MonthlyIncentiveAmount,MonthlyIncentiveCostAmount} from './incentive-month-breakdown';
+import {formatIncentiveAmount as amount,MonthlyIncentiveAmount,MonthlyIncentiveBreakdownAmount} from './incentive-month-breakdown';
 import './incentive-report.css';
 
 type Envelope={businessName:string;periods:IncentivePeriod[];version:number};
@@ -137,6 +137,7 @@ function MonthlyAllocationReport({result,amountsVisible}:{result:IncentiveSettle
  const months=result.monthlyAllocations;
  if(!months.length)return null;
  const sourceRows=new Map(result.rows.map(row=>[row.id,row]));
+ const rowsByMonth=new Map(months.map(month=>[month.month,month.rowIds.flatMap(id=>sourceRows.get(id)??[])]));
  return <Panel title="월별 인센티브" subtitle="단위 원 · 인센티브는 위에 증감, 아래에 누적액 표시">
   <div className="incentive-table-scroll incentive-allocation-table" role="region" tabIndex={0} aria-label="월별 인센티브 산출표">
    <table>
@@ -150,11 +151,13 @@ function MonthlyAllocationReport({result,amountsVisible}:{result:IncentiveSettle
     </tr></thead>
     <tbody className="incentive-monthly-financials">
      <tr><th scope="row">매출<small>부가세 제외</small></th>
-      {months.map(month=><td key={month.month}><FinancialValue value={amount(month.revenue)}/></td>)}
+      {months.map(month=><td key={month.month}>
+       <MonthlyIncentiveBreakdownAmount month={month} rows={rowsByMonth.get(month.month)??[]} kind="revenue"/>
+      </td>)}
      </tr>
      <tr><th scope="row">인정 비용</th>
       {months.map(month=><td key={month.month}>
-       <MonthlyIncentiveCostAmount month={month} rows={month.rowIds.flatMap(id=>sourceRows.get(id)??[])}/>
+       <MonthlyIncentiveBreakdownAmount month={month} rows={rowsByMonth.get(month.month)??[]} kind="cost"/>
       </td>)}
      </tr>
      <tr><th scope="row">차감 후 이익</th>
