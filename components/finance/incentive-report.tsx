@@ -12,7 +12,7 @@ import {Panel,Picker} from './common';
 import {FinancialInput,FinancialText,FinancialTextarea,FinancialValue,useFinancialVisibility} from './financial-visibility';
 import {IncentiveBankReview} from './incentive-bank-review';
 import {IncentivePdfExport} from './incentive-pdf-export';
-import {formatIncentiveAmount as amount,MonthlyIncentiveAmount} from './incentive-month-breakdown';
+import {formatIncentiveAmount as amount,MonthlyIncentiveAmount,MonthlyIncentiveCostAmount} from './incentive-month-breakdown';
 import './incentive-report.css';
 
 type Envelope={businessName:string;periods:IncentivePeriod[];version:number};
@@ -136,6 +136,7 @@ function MonthlyAllocationCell({value,amountsVisible}:{value:MonthlyAllocationAm
 function MonthlyAllocationReport({result,amountsVisible}:{result:IncentiveSettlementResult;amountsVisible:boolean}){
  const months=result.monthlyAllocations;
  if(!months.length)return null;
+ const sourceRows=new Map(result.rows.map(row=>[row.id,row]));
  return <Panel title="월별 인센티브" subtitle="단위 원 · 인센티브는 위에 증감, 아래에 누적액 표시">
   <div className="incentive-table-scroll incentive-allocation-table" role="region" tabIndex={0} aria-label="월별 인센티브 산출표">
    <table>
@@ -152,7 +153,9 @@ function MonthlyAllocationReport({result,amountsVisible}:{result:IncentiveSettle
       {months.map(month=><td key={month.month}><FinancialValue value={amount(month.revenue)}/></td>)}
      </tr>
      <tr><th scope="row">인정 비용</th>
-      {months.map(month=><td key={month.month}><FinancialValue value={amount(month.eligibleCosts)}/></td>)}
+      {months.map(month=><td key={month.month}>
+       <MonthlyIncentiveCostAmount month={month} rows={month.rowIds.flatMap(id=>sourceRows.get(id)??[])}/>
+      </td>)}
      </tr>
      <tr><th scope="row">차감 후 이익</th>
       {months.map(month=>{

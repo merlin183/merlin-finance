@@ -70,6 +70,12 @@ export const incentiveBreakdownSchema=z.object({
  cost:z.array(breakdownLineSchema).max(120),
  // Display evidence for payments excluded from the settlement calculation.
  excludedCosts:z.array(breakdownLineSchema).max(120).optional(),
+ // Classify an existing adjustment for display. Its amount still comes from the saved row.
+ costAdjustmentGroups:z.array(z.object({
+  id:identitySchema,
+  group:z.string().trim().min(1).max(80),
+  label:z.string().trim().min(1).max(200),
+ }).strict()).max(50).refine(groups=>new Set(groups.map(group=>group.id)).size===groups.length).optional(),
 }).strict();
 export type IncentiveBreakdownLine=z.infer<typeof breakdownLineSchema>;
 export type IncentiveBreakdown=z.infer<typeof incentiveBreakdownSchema>;
@@ -196,18 +202,21 @@ export function isIncentiveBankDraft(row:IncentiveRow){
 type MonthlyAllocationAmount={change:string;cumulative:string};
 type MonthlyAllocation={
  month:string;through:string;includesEarlierMonth:boolean;
+ rowIds:string[];
  revenue:IncentiveExactAmount;eligibleCosts:number;profit:IncentiveExactAmount;
  personal:MonthlyAllocationAmount[];team:MonthlyAllocationAmount;total:MonthlyAllocationAmount;
 };
 
 function monthlyAllocations(period:IncentivePeriod,orderedRows:IncentiveRow[]):MonthlyAllocation[]{
- const byMonth=new Map<string,{through:string;revenue:Fraction;costs:bigint;includesEarlierMonth:boolean}>();
+ const byMonth=new Map<string,{through:string;rowIds:string[];revenue:Fraction;costs:bigint;includesEarlierMonth:boolean}>();
  for(const row of orderedRows){
   if(isIncentiveBankDraft(row)&&!row.adjustments?.length)continue;
   // A row spanning multiple months contains a single total. Keep it together in its closing month.
   const month=row.to.slice(0,7),prior=byMonth.get(month);
   const {revenue,costs}=rowAmounts(row);
-  byMonth.set(month,{through:row.to,revenue:prior?add(prior.revenue,revenue):revenue,costs:(prior?.costs??ZERO)+costs,
+  const rowIds=prior?.rowIds??[];
+  rowIds.push(row.id);
+  byMonth.set(month,{through:row.to,rowIds,revenue:prior?add(prior.revenue,revenue):revenue,costs:(prior?.costs??ZERO)+costs,
    includesEarlierMonth:!!prior?.includesEarlierMonth||row.from.slice(0,7)!==month});
  }
  let profit=fraction(ZERO),previous=distribution(profit,period);
@@ -219,7 +228,7 @@ function monthlyAllocations(period:IncentivePeriod,orderedRows:IncentiveRow[]):M
   const personal=current.personal.map((value,index)=>amounts(value,previous.personal[index]));
   const team=amounts(current.teamPool,previous.teamPool),total=amounts(current.totalAllocation,previous.totalAllocation);
   previous=current;
-  return {month,through:entry.through,includesEarlierMonth:entry.includesEarlierMonth,
+  return {month,through:entry.through,rowIds:entry.rowIds,includesEarlierMonth:entry.includesEarlierMonth,
    revenue:exactAmount(entry.revenue),eligibleCosts:checkedMoney(entry.costs),profit:exactAmount(monthProfit),personal,team,total};
  });
 }

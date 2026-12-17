@@ -72,12 +72,45 @@ test('상단 월별 인센티브 표에 월 손익과 대상자별 증감·누�
  const financials=monthly.slice(monthly.indexOf('class="incentive-monthly-financials"'),monthly.indexOf('</tbody>'));
  assert.match(financials,/매출<small>부가세 제외<\/small>.*1,000,000.*300,000/);
  assert.match(financials,/인정 비용<\/th>.*400,000.*100,000/);
+ assert.match(financials,/<button[^>]*incentive-monthly-cost-trigger[^>]*>.*2028년 2월 인정 비용 .*100,000.*내역 보기/);
  assert.match(financials,/차감 후 이익<\/th>.*600,000.*<td class="incentive-negative">.*-100,000/);
  assert.match(monthly,/<th scope="row">.*?합성 구성원 A/);
  for(const value of ['2028-02-13','팀 전체 재원','+84,000','-14,000','70,000','누적','incentive-negative'])assert.ok(monthly.includes(value),value);
  const hidden=render(views.IncentivePeriodReport,{period:input},false);
  assert.match(hidden,/월별 인센티브 산출표/);
  assert.doesNotMatch(hidden,/[+-](84|14|100),000|[346]00,000|1,000,000|70,000|incentive-negative/);
+});
+
+test('월 인정 비용은 여러 기간의 과목과 실제 추가 비용을 한 번 합산하고 미분류·제외·기준액 차이를 표시한다',()=>{
+ const input=period(),first=input.rows[0];
+ first.to='2028-01-15';
+ first.adjustments=[
+  {id:'labeled',kind:'cost',amount:100001,note:'합성 승인 메모'},
+  {id:'sale',kind:'revenue',amount:70000,note:'합성 추가 매출'},
+ ];
+ first.breakdown={revenue:[],cost:[{group:'합성 과목',label:'첫 합성 내역',amount:350000,source:'합성 근거'}],
+  excludedCosts:[{group:'합성 제외 과목',label:'합성 제외 비용',amount:29341,source:'합성 제외 근거'}],
+  costAdjustmentGroups:[
+   {id:'labeled',group:'합성 과목',label:'둘째 합성 내역'},
+   {id:'sale',group:'합성 과목',label:'비용이 아닌 항목'},
+   {id:'removed',group:'합성 과목',label:'삭제된 항목'},
+  ],
+ };
+ input.rows.push({id:'second',from:'2028-01-16',to:'2028-01-31',revenue:'0',eligibleCosts:200003,
+  status:'draft',source:'합성 자료',note:'합성 메모',adjustments:[{id:'unlabeled',kind:'cost',amount:13700,note:'미분류 합성 비용'}],
+ });
+ const result=settlement.calculateIncentiveSettlement(input),month=result.monthlyAllocations[0];
+ assert.deepEqual(month.rowIds,[first.id,'second']);
+ assert.equal(month.eligibleCosts,713704);
+ const props={total:month.eligibleCosts,rows:result.rows};
+ const visible=render(breakdown.IncentiveMonthlyCostBreakdown,props);
+ assert.match(visible,/<summary>[^]*?합성 과목[^]*?2건[^]*?450,001원[^]*?<\/summary>/);
+ for(const value of ['인정 비용 총액','713,704','첫 합성 내역','둘째 합성 내역','합성 승인 메모','기준액 차이','50,000','세부 미등록 기준 비용','200,003','추가 비용','13,700','미분류 합성 비용','인센티브 비용 제외'])assert.ok(visible.includes(value),value);
+ assert.match(visible,/<del class="incentive-breakdown-money">29,341원<\/del>/);
+ assert.doesNotMatch(visible,/비용이 아닌 항목|삭제된 항목|70,000원/);
+ const hidden=render(breakdown.IncentiveMonthlyCostBreakdown,props,false);
+ assert.match(hidden,/세부 미등록 기준 비용|인센티브 비용 제외/);
+ assert.doesNotMatch(hidden,/713,704|450,001|50,000|200,003|13,700|29,341|합성 과목|합성 승인 메모|미분류 합성 비용/);
 });
 
 test('금액 숨김은 산출값·급여·비율·근거 메모를 함께 가리고 날짜와 상태는 유지한다',()=>{

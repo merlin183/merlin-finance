@@ -29,14 +29,16 @@ test('비공개 월별 근거는 허가된 장부의 사업자, 기간, 행 및 
  const legacy=attachIncentiveBreakdowns(book,ownerId,JSON.stringify({ownerId,businessName:book.businessName,rows:[legacyBinding]}));
  assert.deepEqual(legacy.periods[0].rows[0].breakdown,breakdown);
  const excludedCosts=[{group:'세금',label:'합성 부가세 납부',amount:900,source:'합성 납부 증빙'}];
- const binding={...legacyBinding,breakdown:{...breakdown,excludedCosts}};
+ const costAdjustmentGroups=[{id:'manual-cost',group:'합성 계정',label:'합성 추가 비용'}];
+ const binding={...legacyBinding,breakdown:{...breakdown,excludedCosts,costAdjustmentGroups}};
  const config={ownerId,businessName:book.businessName,rows:[binding]};
  const raw=JSON.stringify(config);
  const attached=attachIncentiveBreakdowns(book,ownerId,raw);
- assert.deepEqual(attached.periods[0].rows[0].breakdown,{...breakdown,excludedCosts});
+ assert.deepEqual(attached.periods[0].rows[0].breakdown,{...breakdown,excludedCosts,costAdjustmentGroups});
  assert.equal(book.periods[0].rows[0].breakdown,undefined);
  const result=calculateIncentiveSettlement(attached.periods[0]);
  assert.deepEqual(result.rows[0].breakdown?.excludedCosts,excludedCosts);
+ assert.deepEqual(result.rows[0].breakdown?.costAdjustmentGroups,costAdjustmentGroups);
  assert.equal(result.totals.eligibleCosts,250);
  assert.equal(attachIncentiveBreakdowns(book,otherOwner,raw),book);
  assert.equal(attachIncentiveBreakdowns(book,ownerId,'invalid json'),book);
@@ -228,6 +230,15 @@ test('월별 구성에는 출처가 있는 제한된 수의 부호 있는 원 �
    {amount:0},{amount:1.2},{amount:10000000000000},{amount:-10000000000000},
    {source:' '},{source:'x'.repeat(121)},{extra:true}].map(patch=>({cost:[{...line,...patch}],revenue:[]})),
  ])assert.equal(incentiveRowSchema.safeParse({...sourceRow(),breakdown:invalid}).success,false,JSON.stringify(invalid));
+});
+
+test('추가 비용 분류는 항목 식별자와 표시용 과목·이름만 허용한다',()=>{
+ const mapping={id:'extra',group:'합성 계정',label:'합성 비용 항목'};
+ const input=sourceRow({breakdown:{revenue:[],cost:[],costAdjustmentGroups:[mapping]}});
+ assert.equal(incentiveRowSchema.safeParse(input).success,true);
+ for(const groups of [[{...mapping,amount:100}],[mapping,mapping],[{...mapping,group:' '}],[{...mapping,label:''}]]){
+  assert.equal(incentiveRowSchema.safeParse({...input,breakdown:{...input.breakdown,costAdjustmentGroups:groups}}).success,false);
+ }
 });
 
 test('개인과 팀 반올림은 별도이며 팀 재원을 인원수로 나누거나 급여를 다시 비용·지급액에 더하지 않는다',()=>{

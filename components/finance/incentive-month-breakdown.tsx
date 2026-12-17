@@ -2,17 +2,18 @@
 
 import {ChevronRight} from 'lucide-react';
 import {Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger} from '@/components/ui/dialog';
-import type {IncentiveBreakdownLine, IncentiveExactAmount, IncentiveSettlementResult} from '@/lib/finance/incentive-settlement';
+import type {IncentiveAdjustment, IncentiveBreakdownLine, IncentiveExactAmount, IncentiveSettlementResult} from '@/lib/finance/incentive-settlement';
 import {FinancialValue} from './financial-visibility';
 
 type Month = IncentiveSettlementResult['rows'][number];
 type DetailKind = 'revenue' | 'cost';
-type DisplayAmount = number | IncentiveExactAmount;
+type AllocationMonth = IncentiveSettlementResult['monthlyAllocations'][number];
+type DisplayAmount = number | bigint | IncentiveExactAmount;
 const names = {revenue:'매출', cost:'비용'};
 
 export function formatIncentiveAmount(value:DisplayAmount|null|undefined){
  if(value===null||value===undefined)return '자료 없음';
- const whole=typeof value==='number'?Math.trunc(value):BigInt(value.numerator)/BigInt(value.denominator);
+ const whole=typeof value==='number'?Math.trunc(value):typeof value==='bigint'?value:BigInt(value.numerator)/BigInt(value.denominator);
  return Object.is(whole,-0)?'0':whole.toLocaleString('ko-KR');
 }
 
@@ -38,11 +39,11 @@ function SourceLines({lines,excluded=false}:{lines:IncentiveBreakdownLine[];excl
 }
 
 function CostGroups({lines}:{lines:IncentiveBreakdownLine[]}){
- const groups = new Map<string,{lines:IncentiveBreakdownLine[];total:number}>();
+ const groups = new Map<string,{lines:IncentiveBreakdownLine[];total:bigint}>();
  for(const line of lines){
   const group = groups.get(line.group);
-  if(group){group.lines.push(line);group.total+=line.amount;}
-  else groups.set(line.group,{lines:[line],total:line.amount});
+  if(group){group.lines.push(line);group.total+=BigInt(line.amount);}
+  else groups.set(line.group,{lines:[line],total:BigInt(line.amount)});
  }
  return <div className="incentive-breakdown-groups">
   {Array.from(groups,([label,group])=><details key={label}>
@@ -54,6 +55,24 @@ function CostGroups({lines}:{lines:IncentiveBreakdownLine[]}){
    <SourceLines lines={group.lines}/>
   </details>)}
  </div>;
+}
+
+const adjustmentSource=(item:IncentiveAdjustment)=>item.id.startsWith('clobe-bank:')?'은행 거래 반영':'직접 추가';
+
+function AdjustmentLines({items}:{items:IncentiveAdjustment[]}){
+ return <ul className="incentive-breakdown-lines">
+  {items.map((item,index)=><li key={`${item.id}:${index}`}>
+   <div><span><FinancialValue value={item.note}/></span><small>{adjustmentSource(item)}</small></div>
+   <Money value={item.amount}/>
+  </li>)}
+ </ul>;
+}
+
+function ExcludedCosts({lines}:{lines:IncentiveBreakdownLine[]}){
+ return <section className="incentive-breakdown-section incentive-breakdown-excluded" aria-label="인센티브 비용 제외">
+  <div className="incentive-breakdown-section-heading"><h3>인센티브 비용 제외</h3></div>
+  <SourceLines lines={lines} excluded/>
+ </section>;
 }
 
 export function IncentiveMonthBreakdown({row,kind}:{row:Month;kind:DetailKind}){
@@ -87,18 +106,71 @@ export function IncentiveMonthBreakdown({row,kind}:{row:Month;kind:DetailKind}){
   </section>
   {adjustments.length>0&&<section className="incentive-breakdown-section" aria-label={`추가 ${label}`}>
    <div className="incentive-breakdown-section-heading"><h3>추가 {label}</h3><Money value={adjustmentTotal}/></div>
-   <ul className="incentive-breakdown-lines">
-    {adjustments.map(item=><li key={item.id}>
-     <div><span><FinancialValue value={item.note}/></span><small>{item.id.startsWith('clobe-bank:')?'은행 거래 반영':'직접 추가'}</small></div>
-     <Money value={item.amount}/>
-    </li>)}
-   </ul>
+   <AdjustmentLines items={adjustments}/>
   </section>}
-  {excludedCosts.length>0&&<section className="incentive-breakdown-section incentive-breakdown-excluded" aria-label="인센티브 비용 제외">
-   <div className="incentive-breakdown-section-heading"><h3>인센티브 비용 제외</h3></div>
-   <SourceLines lines={excludedCosts} excluded/>
-  </section>}
+  {excludedCosts.length>0&&<ExcludedCosts lines={excludedCosts}/>}
  </div>;
+}
+
+export function IncentiveMonthlyCostBreakdown({total,rows}:{total:number;rows:Month[]}){
+ const lines:IncentiveBreakdownLine[]=[],excludedCosts:IncentiveBreakdownLine[]=[],adjustments:IncentiveAdjustment[]=[];
+ const reconciliation:{id:string;label:string;amount:number}[]=[];
+ for(const row of rows){
+  lines.push(...(row.breakdown?.cost??[]));
+  excludedCosts.push(...(row.breakdown?.excludedCosts??[]));
+  const residual=row.costBreakdownDifference??row.baseEligibleCosts;
+  if(residual!==0){
+   const label=row.costBreakdownDifference===null?'세부 미등록 기준 비용':'기준액 차이';
+   reconciliation.push({id:row.id,label:rows.length>1?`${label} · ${row.from} ~ ${row.to}`:label,amount:residual});
+  }
+  const classifications=new Map(row.breakdown?.costAdjustmentGroups?.map(item=>[item.id,item]));
+  for(const adjustment of row.adjustments){
+   if(adjustment.kind!=='cost')continue;
+   const group=classifications.get(adjustment.id);
+   if(group){
+    const source=adjustmentSource(adjustment);
+    lines.push({group:group.group,label:group.label,amount:adjustment.amount,
+     source:adjustment.note===group.label?source:`${source} · ${adjustment.note}`});
+   }else adjustments.push(adjustment);
+  }
+ }
+ return <div className="incentive-breakdown-body" role="region" aria-label="월별 인정 비용 상세 내역" tabIndex={0}>
+  <div className="incentive-breakdown-total"><span>인정 비용 총액</span><Money value={total}/></div>
+  {(lines.length>0||reconciliation.length>0)&&<section className="incentive-breakdown-section" aria-label="항목별 인정 비용">
+   <div className="incentive-breakdown-section-heading"><h3>항목별 인정 비용</h3></div>
+   {lines.length>0&&<CostGroups lines={lines}/>}
+   {reconciliation.length>0&&<dl className="incentive-breakdown-facts">
+    {reconciliation.map(item=><Fact key={item.id} label={item.label} value={item.amount}/>)}
+   </dl>}
+  </section>}
+  {lines.length===0&&reconciliation.length===0&&adjustments.length===0&&<p className="incentive-breakdown-empty">등록된 인정 비용 항목이 없습니다.</p>}
+  {adjustments.length>0&&<section className="incentive-breakdown-section" aria-label="추가 비용">
+   <div className="incentive-breakdown-section-heading"><h3>추가 비용</h3><Money value={adjustments.reduce((sum,item)=>sum+item.amount,0)}/></div>
+   <AdjustmentLines items={adjustments}/>
+  </section>}
+  {excludedCosts.length>0&&<ExcludedCosts lines={excludedCosts}/>}
+ </div>;
+}
+
+export function MonthlyIncentiveCostAmount({month,rows}:{month:AllocationMonth;rows:Month[]}){
+ const monthLabel=`${month.month.slice(0,4)}년 ${Number(month.month.slice(5))}월`;
+ const start=rows[0]?.from??`${month.month}-01`;
+ return <Dialog>
+  <DialogTrigger asChild>
+   <button type="button" className="incentive-breakdown-trigger incentive-monthly-cost-trigger">
+    <span className="sr-only">{monthLabel} 인정 비용 </span>
+    <FinancialValue value={formatIncentiveAmount(month.eligibleCosts)}/>
+    <span className="sr-only"> 내역 보기</span><ChevronRight size={13} aria-hidden="true"/>
+   </button>
+  </DialogTrigger>
+  <DialogContent className="incentive-breakdown-dialog">
+   <DialogHeader className="incentive-breakdown-header">
+    <DialogTitle>{monthLabel} 인정 비용 구성</DialogTitle>
+    <DialogDescription><time dateTime={start}>{start}</time> ~ <time dateTime={month.through}>{month.through}</time></DialogDescription>
+   </DialogHeader>
+   <IncentiveMonthlyCostBreakdown total={month.eligibleCosts} rows={rows}/>
+  </DialogContent>
+ </Dialog>;
 }
 
 export function MonthlyIncentiveAmount({row,kind}:{row:Month;kind:DetailKind}){
