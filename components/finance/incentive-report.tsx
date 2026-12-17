@@ -122,41 +122,43 @@ export function IncentiveRowEditor({editing,onClose,onSaved,onAccessDenied}:{edi
 
 type MonthlyAllocationAmount=IncentiveSettlementResult['monthlyAllocations'][number]['total'];
 
-function MonthlyAllocationCell({label,value,amountsVisible}:{label:string;value:MonthlyAllocationAmount;amountsVisible:boolean}){
+function MonthlyAllocationCell({value,amountsVisible}:{value:MonthlyAllocationAmount;amountsVisible:boolean}){
  const decrease=value.change.startsWith('-');
  const sign=!decrease&&value.change!=='0'?'+':'';
- return <td>
-  <div className="incentive-monthly-total">
-   <span className="incentive-mobile-label"><FinancialText value={label}/></span>
-   <div className="incentive-monthly-allocation-amount">
-    <strong className={amountsVisible&&decrease?'incentive-negative':undefined}>
-     <span className="sr-only">증감 </span><FinancialValue value={`${sign}${BigInt(value.change).toLocaleString('ko-KR')}`}/>
-    </strong>
-    <small>누적 <FinancialValue value={BigInt(value.cumulative).toLocaleString('ko-KR')}/></small>
-   </div>
-  </div>
+ return <td className="incentive-monthly-allocation-amount">
+  <strong className={amountsVisible&&decrease?'incentive-negative':undefined}>
+   <span className="sr-only">증감 </span><FinancialValue value={`${sign}${BigInt(value.change).toLocaleString('ko-KR')}`}/>
+  </strong>
+  <small>누적 <FinancialValue value={BigInt(value.cumulative).toLocaleString('ko-KR')}/></small>
  </td>;
 }
 
 function MonthlyAllocationReport({result,amountsVisible}:{result:IncentiveSettlementResult;amountsVisible:boolean}){
- if(!result.monthlyAllocations.length)return null;
- return <Panel title="월별 인센티브" subtitle="직전 산출 대비 증감과 해당 월까지의 누적 산출액을 표시합니다. 단위는 원입니다.">
-  <div className="incentive-table-scroll incentive-monthly-table" role="region" tabIndex={0} aria-label="월별 인센티브 산출표">
+ const months=result.monthlyAllocations;
+ if(!months.length)return null;
+ return <Panel title="월별 인센티브" subtitle="위는 직전 산출 대비 증감, 아래는 누적액입니다. 단위는 원입니다.">
+  <div className="incentive-table-scroll incentive-allocation-table" role="region" tabIndex={0} aria-label="월별 인센티브 산출표">
    <table>
     <thead><tr>
-     <th scope="col">귀속월</th>
-     {result.people.map(person=><th key={person.id} scope="col"><FinancialText value={person.label}/></th>)}
-     <th scope="col">팀 전체 재원</th><th scope="col">합계</th>
+     <th scope="col">대상</th>
+     {months.map(month=><th key={month.month} scope="col">
+      <strong>{month.month.slice(0,4)}년 {Number(month.month.slice(5))}월</strong>
+      <small><time dateTime={month.through}>{month.through.slice(5).replace('-','.')}</time>까지</small>
+      {month.includesEarlierMonth&&<small>여러 달에 걸친 자료 포함</small>}
+     </th>)}
     </tr></thead>
-    <tbody>{result.monthlyAllocations.map(row=><tr key={row.month}>
-     <th scope="row">{row.month.slice(0,4)}년 {Number(row.month.slice(5))}월
-      <small><time dateTime={row.through}>{row.through}</time>까지</small>
-      {row.includesEarlierMonth&&<small>여러 달에 걸친 자료를 종료월에 합산</small>}
-     </th>
-     {result.people.map((person,index)=><MonthlyAllocationCell key={person.id} label={person.label} value={row.personal[index]} amountsVisible={amountsVisible}/>)}
-     <MonthlyAllocationCell label="팀 전체 재원" value={row.team} amountsVisible={amountsVisible}/>
-     <MonthlyAllocationCell label="합계" value={row.total} amountsVisible={amountsVisible}/>
-    </tr>)}</tbody>
+    <tbody>
+     {result.people.map((person,index)=><tr key={person.id}>
+      <th scope="row"><FinancialText value={person.label}/></th>
+      {months.map(month=><MonthlyAllocationCell key={month.month} value={month.personal[index]} amountsVisible={amountsVisible}/>)}
+     </tr>)}
+     <tr><th scope="row">팀 전체 재원</th>
+      {months.map(month=><MonthlyAllocationCell key={month.month} value={month.team} amountsVisible={amountsVisible}/>)}
+     </tr>
+    </tbody>
+    <tfoot><tr><th scope="row">합계</th>
+     {months.map(month=><MonthlyAllocationCell key={month.month} value={month.total} amountsVisible={amountsVisible}/>)}
+    </tr></tfoot>
    </table>
   </div>
  </Panel>;
@@ -174,19 +176,20 @@ export function IncentivePeriodReport({period,onEdit,bankReview}:{period:Incenti
    <p><time dateTime={period.from}>{period.from}</time> ~ <time dateTime={period.to}>{period.to}</time><span>지급 기준일 {period.paymentDueDate}</span></p>
    <span className="incentive-draft-label">관리용 산출 · 지급 확정 전</span>
   </div>
-  <div className="incentive-cards">
-   {cards.map(card=><section key={card.key}>
-    <h3><span>{card.key}</span> {card.label}</h3>
-    <strong><FinancialValue value={amount(card.value)}/>{card.value!==null&&<small>원</small>}</strong>
-    <p>{card.note??<>양수 이익 × <FinancialValue value={percent(period.basisBps)}/></>}</p>
-   </section>)}
-  </div>
   <div className="incentive-coverage" role="status">
    {!result.coverage.hasData?<p>입력된 산출 자료가 없습니다. 미등록 금액을 0원으로 계산하지 않습니다.</p>:<>
     <p>{result.coverage.through?`입력된 자료 ${result.coverage.through}까지`:'기간 일부 자료를 반영했습니다.'}{result.coverage.through&&(result.coverage.complete?' · 기간 전체 입력':' · 일부 기간 입력')}{result.coverage.draftRowIds.length>0&&' · 초안 포함'}</p>
     {result.coverage.reviewedThrough&&<p>자료 검토 {result.coverage.reviewedThrough}까지</p>}
    </>}
    {result.coverage.missingRanges.length>0&&<p>미입력 기간: {result.coverage.missingRanges.map(item=>`${item.from} ~ ${item.to}`).join(' / ')}</p>}
+  </div>
+  <MonthlyAllocationReport result={result} amountsVisible={amountsVisible}/>
+  <div className="incentive-cards">
+   {cards.map(card=><section key={card.key}>
+    <h3><span>{card.key}</span> {card.label}</h3>
+    <strong><FinancialValue value={amount(card.value)}/>{card.value!==null&&<small>원</small>}</strong>
+    <p>{card.note??<>양수 이익 × <FinancialValue value={percent(period.basisBps)}/></>}</p>
+   </section>)}
   </div>
   <Panel title="개인별 산출" subtitle="월 급여 기준과 개인 인센티브를 구분합니다.">
    <div className="incentive-table-scroll" role="region" tabIndex={0} aria-label="개인별 인센티브 산출표">
@@ -235,7 +238,6 @@ export function IncentivePeriodReport({period,onEdit,bankReview}:{period:Incenti
     </table>
    </div>
   </Panel>
-  <MonthlyAllocationReport result={result} amountsVisible={amountsVisible}/>
   {bankReview}
  </>;
 }

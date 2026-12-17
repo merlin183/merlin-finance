@@ -26,7 +26,16 @@ body:has(.incentive-pdf-dialog) [data-slot="dialog-overlay"]{background:var(--ba
 .incentive-adjustment-list strong{font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
 .incentive-adjustment-list p{margin:4px 0 0;color:var(--muted-foreground);font-size:11px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}
 .incentive-monthly-total strong{font-weight:600;white-space:nowrap}
-.incentive-monthly-allocation-amount{white-space:nowrap;text-align:right}
+.incentive-allocation-table table{min-width:0;border-collapse:separate;border-spacing:0}
+.incentive-allocation-table th,.incentive-allocation-table td{padding:10px clamp(8px,1.25vw,16px);vertical-align:middle}
+.incentive-allocation-table tr>:first-child{position:sticky;left:0;z-index:1;background:var(--card);overflow-wrap:anywhere}
+.incentive-allocation-table tr>:not(:first-child){border-left:1px solid var(--border)}
+.incentive-allocation-table thead th{background:var(--muted)}
+.incentive-allocation-table thead th:not(:first-child){min-width:5rem}
+.incentive-allocation-table thead th strong{display:block;font-size:14px;color:var(--foreground);white-space:nowrap}
+.incentive-allocation-table tfoot tr>*{background:var(--muted);border-bottom:0}
+.incentive-allocation-table thead tr>:first-child,.incentive-allocation-table tfoot tr>:first-child{background:var(--muted)}
+.incentive-monthly-allocation-amount{white-space:nowrap}
 .incentive-monthly-allocation-amount .incentive-negative{color:var(--destructive)}
 .incentive-mobile-label{display:none}
 .incentive-breakdown-trigger{display:inline-flex;align-items:center;gap:4px;min-height:30px;margin:2px -3px 0 0;padding:4px 6px;color:var(--primary);font-size:12px;white-space:nowrap;cursor:pointer;border-radius:4px}
@@ -100,6 +109,11 @@ body:has(.incentive-pdf-dialog) [data-slot="dialog-overlay"]{background:var(--ba
 @media(max-width:600px){.incentive-report{--incentive-panel-inline:18px}}
 @media(max-width:640px){
  .incentive-report>.panel>.panel-head{flex-wrap:wrap;gap:10px}
+ .incentive-allocation-table th,.incentive-allocation-table td{padding:8px 6px;font-size:12px}
+ .incentive-allocation-table tr>:first-child{min-width:3.5rem}
+ .incentive-allocation-table thead th:not(:first-child){min-width:4.55rem}
+ .incentive-allocation-table thead th strong{font-size:11px}
+ .incentive-allocation-table small{font-size:10px}
  .incentive-toolbar .picker{flex:1 1 125px;min-width:0}
  .incentive-breakdown-header{padding:17px 46px 13px 15px}
  .incentive-breakdown-body{padding:13px 15px 16px}

@@ -59,13 +59,18 @@ test('미등록 기간은 자료 없음으로 표시하며 0원 이익이나 확
  assert.doesNotMatch(html,/>0<\/strong>|>0원</);
 });
 
-test('월별 인센티브를 개인과 팀의 증감 및 누적액으로 구분하며 숨김 상태에서 차감 부호와 색도 가린다',()=>{
- const input=period();
+test('상단 월별 인센티브 표에서 대상자별 증감과 누적액을 월 열로 비교하며 숨김 상태에서 차감 부호와 색도 가린다',()=>{
+ const input={...period(),to:'2028-03-31',paymentDueDate:'2028-04-10'};
  input.rows.push({...input.rows[0],id:'source-b',from:'2028-02-01',to:'2028-02-13',revenue:'0',eligibleCosts:100000});
+ input.rows.push({...input.rows[0],id:'source-c',from:'2028-03-01',to:'2028-03-15',revenue:'330000',eligibleCosts:0});
  const visible=render(views.IncentivePeriodReport,{period:input});
- assert.match(visible,/월별 인센티브 산출표/);
- const monthly=visible.slice(visible.indexOf('aria-label="월별 인센티브 산출표"'));
- for(const value of ['2028년 1월','2028년 2월','2028-02-13','팀 전체 재원','+84,000','-14,000','70,000','누적','incentive-negative'])assert.ok(monthly.includes(value),value);
+ const summary=visible.indexOf('aria-label="월별 인센티브 산출표"');
+ assert.ok(summary>visible.indexOf('입력된 자료')&&summary<visible.indexOf('class="incentive-cards"'));
+ const monthly=visible.slice(summary,visible.indexOf('</table>',summary));
+ const monthHeaders=monthly.slice(0,monthly.indexOf('</thead>'));
+ assert.match(monthHeaders,/<th scope="col">대상<\/th>.*2028년 1월.*2028년 2월.*2028년 3월/);
+ assert.match(monthly,/<th scope="row">.*?합성 구성원 A/);
+ for(const value of ['2028-02-13','팀 전체 재원','+84,000','-14,000','70,000','누적','incentive-negative'])assert.ok(monthly.includes(value),value);
  const hidden=render(views.IncentivePeriodReport,{period:input},false);
  assert.match(hidden,/월별 인센티브 산출표/);
  assert.doesNotMatch(hidden,/[+-](84|14),000|70,000|incentive-negative/);
