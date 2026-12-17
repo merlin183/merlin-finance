@@ -5,7 +5,7 @@ import {Plus,RefreshCw} from 'lucide-react';
 import {Button} from '@/components/ui/button';
 import {Input} from '@/components/ui/input';
 import {Dialog,DialogContent,DialogDescription,DialogHeader,DialogTitle} from '@/components/ui/dialog';
-import {calculateIncentiveSettlement,incentiveRowSchema,type IncentiveAdjustment,type IncentivePeriod,type IncentiveRow} from '@/lib/finance/incentive-settlement';
+import {calculateIncentiveSettlement,incentiveRowSchema,type IncentiveAdjustment,type IncentivePeriod,type IncentiveRow,type IncentiveSettlementResult} from '@/lib/finance/incentive-settlement';
 import {calendarMonthRange} from '@/lib/finance/transaction-calendar';
 import {addDays,today} from '@/lib/finance/format';
 import {Panel,Picker} from './common';
@@ -120,6 +120,48 @@ export function IncentiveRowEditor({editing,onClose,onSaved,onAccessDenied}:{edi
  </DialogContent></Dialog>;
 }
 
+type MonthlyAllocationAmount=IncentiveSettlementResult['monthlyAllocations'][number]['total'];
+
+function MonthlyAllocationCell({label,value,amountsVisible}:{label:string;value:MonthlyAllocationAmount;amountsVisible:boolean}){
+ const decrease=value.change.startsWith('-');
+ const sign=!decrease&&value.change!=='0'?'+':'';
+ return <td>
+  <div className="incentive-monthly-total">
+   <span className="incentive-mobile-label"><FinancialText value={label}/></span>
+   <div className="incentive-monthly-allocation-amount">
+    <strong className={amountsVisible&&decrease?'incentive-negative':undefined}>
+     <span className="sr-only">증감 </span><FinancialValue value={`${sign}${BigInt(value.change).toLocaleString('ko-KR')}`}/>
+    </strong>
+    <small>누적 <FinancialValue value={BigInt(value.cumulative).toLocaleString('ko-KR')}/></small>
+   </div>
+  </div>
+ </td>;
+}
+
+function MonthlyAllocationReport({result,amountsVisible}:{result:IncentiveSettlementResult;amountsVisible:boolean}){
+ if(!result.monthlyAllocations.length)return null;
+ return <Panel title="월별 인센티브" subtitle="직전 산출 대비 증감과 해당 월까지의 누적 산출액을 표시합니다. 단위는 원입니다.">
+  <div className="incentive-table-scroll incentive-monthly-table" role="region" tabIndex={0} aria-label="월별 인센티브 산출표">
+   <table>
+    <thead><tr>
+     <th scope="col">귀속월</th>
+     {result.people.map(person=><th key={person.id} scope="col"><FinancialText value={person.label}/></th>)}
+     <th scope="col">팀 전체 재원</th><th scope="col">합계</th>
+    </tr></thead>
+    <tbody>{result.monthlyAllocations.map(row=><tr key={row.month}>
+     <th scope="row">{row.month.slice(0,4)}년 {Number(row.month.slice(5))}월
+      <small><time dateTime={row.through}>{row.through}</time>까지</small>
+      {row.includesEarlierMonth&&<small>여러 달에 걸친 자료를 종료월에 합산</small>}
+     </th>
+     {result.people.map((person,index)=><MonthlyAllocationCell key={person.id} label={person.label} value={row.personal[index]} amountsVisible={amountsVisible}/>)}
+     <MonthlyAllocationCell label="팀 전체 재원" value={row.team} amountsVisible={amountsVisible}/>
+     <MonthlyAllocationCell label="합계" value={row.total} amountsVisible={amountsVisible}/>
+    </tr>)}</tbody>
+   </table>
+  </div>
+ </Panel>;
+}
+
 export function IncentivePeriodReport({period,onEdit,bankReview}:{period:IncentivePeriod;onEdit?:(row?:IncentiveRow,mode?:EditMode)=>void;bankReview?:ReactNode}){
  const {amountsVisible}=useFinancialVisibility();
  const calculation=useMemo(()=>{try{return {result:calculateIncentiveSettlement(period),error:''};}catch{return {result:null,error:'정산 기간과 입력 자료를 확인해주세요.'};}},[period]);
@@ -193,6 +235,7 @@ export function IncentivePeriodReport({period,onEdit,bankReview}:{period:Incenti
     </table>
    </div>
   </Panel>
+  <MonthlyAllocationReport result={result} amountsVisible={amountsVisible}/>
   {bankReview}
  </>;
 }

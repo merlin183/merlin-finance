@@ -131,6 +131,13 @@ function rowAmounts(row:IncentiveRow){
  }
  return {revenue:add(netRevenue,fraction(addedRevenue)),baseRevenue:netRevenue,originalRevenue,costs};
 }
+function distribution(profit:Fraction,period:IncentivePeriod){
+ const distributableBase=profit.numerator>ZERO?multiply(profit,BigInt(period.basisBps),BPS):fraction(ZERO);
+ const personal=period.people.map(person=>roundHalfUp(multiply(distributableBase,BigInt(person.personalBps),BPS)));
+ const personalTotal=personal.reduce((sum,value)=>sum+value,ZERO);
+ const teamPool=roundHalfUp(multiply(distributableBase,BigInt(period.teamBps),BPS));
+ return {distributableBase,personal,personalTotal,teamPool,totalAllocation:personalTotal+teamPool};
+}
 function financials(period:IncentivePeriod){
  let revenue=fraction(ZERO),costs=ZERO;
  for(const row of period.rows){
@@ -139,11 +146,7 @@ function financials(period:IncentivePeriod){
   costs+=amounts.costs;
  }
  const profit=add(revenue,fraction(-costs));
- const distributableBase=profit.numerator>ZERO?multiply(profit,BigInt(period.basisBps),BPS):fraction(ZERO);
- const personal=period.people.map(person=>roundHalfUp(multiply(distributableBase,BigInt(person.personalBps),BPS)));
- const personalTotal=personal.reduce((sum,value)=>sum+value,ZERO);
- const teamPool=roundHalfUp(multiply(distributableBase,BigInt(period.teamBps),BPS));
- return {revenue,costs,profit,distributableBase,personal,personalTotal,teamPool,totalAllocation:personalTotal+teamPool};
+ return {revenue,costs,profit,...distribution(profit,period)};
 }
 
 /** Runtime configuration only: no employee names, rates, periods or salaries
@@ -190,6 +193,35 @@ export function isIncentiveBankDraft(row:IncentiveRow){
  return row.id.startsWith(INCENTIVE_BANK_DRAFT_PREFIX)&&row.source===INCENTIVE_BANK_DRAFT_SOURCE
   &&row.status==='draft'&&Number(row.revenue)===0&&row.eligibleCosts===0&&!row.revenueBasis;
 }
+type MonthlyAllocationAmount={change:string;cumulative:string};
+type MonthlyAllocation={
+ month:string;through:string;includesEarlierMonth:boolean;
+ personal:MonthlyAllocationAmount[];team:MonthlyAllocationAmount;total:MonthlyAllocationAmount;
+};
+
+function monthlyAllocations(period:IncentivePeriod,orderedRows:IncentiveRow[]):MonthlyAllocation[]{
+ const byMonth=new Map<string,{through:string;profit:Fraction;includesEarlierMonth:boolean}>();
+ for(const row of orderedRows){
+  if(isIncentiveBankDraft(row)&&!row.adjustments?.length)continue;
+  // A row spanning multiple months contains a single total. Keep it together in its closing month.
+  const month=row.to.slice(0,7),prior=byMonth.get(month);
+  const {revenue,costs}=rowAmounts(row);
+  const profit=add(revenue,fraction(-costs));
+  byMonth.set(month,{through:row.to,profit:prior?add(prior.profit,profit):profit,
+   includesEarlierMonth:!!prior?.includesEarlierMonth||row.from.slice(0,7)!==month});
+ }
+ let profit=fraction(ZERO),previous=distribution(profit,period);
+ const amounts=(current:bigint,prior:bigint)=>({change:String(current-prior),cumulative:String(current)});
+ return Array.from(byMonth,([month,entry])=>{
+  profit=add(profit,entry.profit);
+  const current=distribution(profit,period);
+  const personal=current.personal.map((value,index)=>amounts(value,previous.personal[index]));
+  const team=amounts(current.teamPool,previous.teamPool),total=amounts(current.totalAllocation,previous.totalAllocation);
+  previous=current;
+  return {month,through:entry.through,includesEarlierMonth:entry.includesEarlierMonth,personal,team,total};
+ });
+}
+
 function sourceCoverage(period:IncentivePeriod){
  const activity=period.rows.filter(row=>!isIncentiveBankDraft(row)||!!row.adjustments?.length);
  const ordered=period.rows.filter(row=>!isIncentiveBankDraft(row)).sort((left,right)=>left.from.localeCompare(right.from));
@@ -224,6 +256,7 @@ export type IncentiveSettlementResult={
  totals:{revenue:IncentiveExactAmount|null;eligibleCosts:number|null;profit:IncentiveExactAmount|null;
   distributableBase:IncentiveExactAmount|null;personalTotal:number|null;teamPoolAmount:number|null;totalAllocation:number|null};
  people:{id:string;label:string;personalBps:number;monthlySalary?:number;personalAmount:number|null;teamAmount:null;totalAmount:number|null}[];
+ monthlyAllocations:MonthlyAllocation[];
  rows:{id:string;from:string;to:string;revenue:IncentiveExactAmount;eligibleCosts:number;
   baseRevenue:IncentiveExactAmount;baseEligibleCosts:number;profit:IncentiveExactAmount;
   breakdown?:IncentiveBreakdown;sourceRevenue:IncentiveExactAmount;vatDeduction:IncentiveExactAmount|null;
@@ -239,6 +272,7 @@ export function calculateIncentiveSettlement(input:IncentivePeriod):IncentiveSet
  const period=incentivePeriodSchema.parse(input);
  const coverage=sourceCoverage(period),totals=financials(period);
  const hasData=coverage.hasData;
+ const orderedRows=[...period.rows].sort((left,right)=>left.from.localeCompare(right.from));
  return {
   period:{id:period.id,label:period.label,from:period.from,to:period.to,paymentDueDate:period.paymentDueDate},
   coverage,
@@ -255,7 +289,8 @@ export function calculateIncentiveSettlement(input:IncentivePeriod):IncentiveSet
    ...person,personalAmount:hasData?checkedMoney(totals.personal[index]):null,
    teamAmount:null,totalAmount:hasData?checkedMoney(totals.personal[index]):null,
   })),
-  rows:[...period.rows].sort((left,right)=>left.from.localeCompare(right.from)).map(row=>{
+  monthlyAllocations:monthlyAllocations(period,orderedRows),
+  rows:orderedRows.map(row=>{
    const {revenue,baseRevenue,originalRevenue,costs}=rowAmounts(row);
    const revenueLines=row.breakdown?.revenue??[];
    const costLines=row.breakdown?.cost??[];

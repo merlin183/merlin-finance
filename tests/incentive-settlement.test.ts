@@ -270,6 +270,43 @@ test('자료가 있는 날짜와 없는 날짜·초안 검토 상태를 구분�
  assert.equal(gap.coverage.complete,false);
 });
 
+test('월별 증감은 월별 독립 반올림이 아닌 계약 누적액의 차이이며 적자로 내려가면 배분은 0원까지 줄어든다',()=>{
+ const result=calculateIncentiveSettlement(period({basisBps:10000,teamBps:5000,
+  people:[{id:'sole',label:'합성 대상',personalBps:5000}],
+  rows:[
+   sourceRow({id:'march',from:'2028-03-01',to:'2028-03-15',revenue:'0',eligibleCosts:2}),
+   sourceRow({id:'jan',revenue:'0.5',eligibleCosts:0}),
+   sourceRow({id:'feb-late',from:'2028-02-11',to:'2028-02-29',revenue:'0.2',eligibleCosts:0}),
+   sourceRow({id:'feb-early',from:'2028-02-01',to:'2028-02-10',revenue:'0.3',eligibleCosts:0}),
+  ],
+ }));
+ const months=result.monthlyAllocations;
+ assert.deepEqual(months.map(month=>[month.month,month.through]),[
+  ['2028-01','2028-01-31'],['2028-02','2028-02-29'],['2028-03','2028-03-15'],
+ ]);
+ const expected=[{change:'0',cumulative:'0'},{change:'1',cumulative:'1'},{change:'-1',cumulative:'0'}];
+ assert.deepEqual(months.map(month=>month.personal[0]),expected);
+ assert.deepEqual(months.map(month=>month.team),expected);
+ assert.deepEqual(months.map(month=>month.total.change),['0','2','-2']);
+ assert.equal(Number(months[2].total.cumulative),result.totals.totalAllocation);
+});
+
+test('여러 달에 걸친 원본은 종료월에 한 번 합산하고 미입력 월과 빈 은행 초안을 표시하지 않는다',()=>{
+ const spanning=sourceRow({id:'spanning',from:'2028-01-20',to:'2028-02-10'});
+ const bankDraft=sourceRow({id:INCENTIVE_BANK_DRAFT_PREFIX+'2028-03-01',source:INCENTIVE_BANK_DRAFT_SOURCE,
+  from:'2028-03-01',to:'2028-03-31',revenue:'0',eligibleCosts:0,status:'draft'});
+ const result=calculateIncentiveSettlement(period({rows:[spanning,bankDraft]}));
+ assert.deepEqual(result.monthlyAllocations.map(month=>[month.month,month.through,month.includesEarlierMonth,month.total.cumulative]),[
+  ['2028-02','2028-02-10',true,String(result.totals.totalAllocation)],
+ ]);
+ const added=calculateIncentiveSettlement(period({rows:[spanning,{...bankDraft,
+  adjustments:[{id:'clobe-bank:synthetic',kind:'cost',amount:300,note:'합성 은행 비용'}],
+ }]}));
+ assert.equal(added.monthlyAllocations[1].month,'2028-03');
+ assert.ok(Number(added.monthlyAllocations[1].total.change)<0);
+ assert.equal(Number(added.monthlyAllocations[1].total.cumulative),added.totals.totalAllocation);
+});
+
 test('음수 순매출도 누적하며 입력 자료·대상자·순서를 변경하지 않고 결과는 JSON으로 보존할 수 있다',()=>{
  const input=freeze(period({rows:[sourceRow({revenue:'-3.125',eligibleCosts:2})]}));
  const before=JSON.stringify(input),result=calculateIncentiveSettlement(input);

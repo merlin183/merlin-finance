@@ -59,6 +59,18 @@ test('미등록 기간은 자료 없음으로 표시하며 0원 이익이나 확
  assert.doesNotMatch(html,/>0<\/strong>|>0원</);
 });
 
+test('월별 인센티브를 개인과 팀의 증감 및 누적액으로 구분하며 숨김 상태에서 차감 부호와 색도 가린다',()=>{
+ const input=period();
+ input.rows.push({...input.rows[0],id:'source-b',from:'2028-02-01',to:'2028-02-13',revenue:'0',eligibleCosts:100000});
+ const visible=render(views.IncentivePeriodReport,{period:input});
+ assert.match(visible,/월별 인센티브 산출표/);
+ const monthly=visible.slice(visible.indexOf('aria-label="월별 인센티브 산출표"'));
+ for(const value of ['2028년 1월','2028년 2월','2028-02-13','팀 전체 재원','+84,000','-14,000','70,000','누적','incentive-negative'])assert.ok(monthly.includes(value),value);
+ const hidden=render(views.IncentivePeriodReport,{period:input},false);
+ assert.match(hidden,/월별 인센티브 산출표/);
+ assert.doesNotMatch(hidden,/[+-](84|14),000|70,000|incentive-negative/);
+});
+
 test('금액 숨김은 산출값·급여·비율·근거 메모를 함께 가리고 날짜와 상태는 유지한다',()=>{
  const input=period(),before=JSON.stringify(input),html=render(views.IncentivePeriodReport,{period:input},false);
  assert.match(html,/data-financial-masked="true"/);
