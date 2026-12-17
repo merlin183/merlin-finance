@@ -24,13 +24,26 @@ class IncentiveRequestError extends Error{
 
 const percent=(basisPoints:number)=>`${basisPoints/100}%`;
 const statusLabel=(status:IncentiveRow['status'])=>status==='reviewed'?'자료 검토됨':'초안';
+const isBankAdjustment=(item:IncentiveAdjustment)=>item.id.startsWith('clobe-bank:');
+const canExcludeAdjustment=(item:IncentiveAdjustment)=>item.kind==='cost'&&!isBankAdjustment(item);
 
-function AdjustmentList({items}:{items:IncentiveAdjustment[]}){
+function AdjustmentList({items,excludedIds,canEdit,onToggle}:{items:IncentiveAdjustment[];excludedIds:ReadonlySet<string>;canEdit:boolean;onToggle:(id:string)=>void}){
  return <ul className="incentive-adjustment-list">
-  {items.map(item=><li key={item.id}>
-   <div><span>{item.kind==='revenue'?'추가 매출':'추가 비용'}</span><strong><FinancialValue value={amount(item.amount)}/>원</strong></div>
-   {item.note&&<p><FinancialText value={item.note}/></p>}
-  </li>)}
+  {items.map(item=>{
+   const canExclude=canExcludeAdjustment(item);
+   const excluded=canExclude&&excludedIds.has(item.id);
+   return <li key={item.id}>
+    <div className="flex-wrap">
+     <span>{item.kind==='revenue'?'추가 매출':'추가 비용'}{excluded&&<span role="status"> · 제외 예정</span>}</span>
+     <strong><FinancialValue value={amount(item.amount)}/>원</strong>
+     {isBankAdjustment(item)&&<span>은행 거래 반영</span>}
+     {canExclude&&<Button type="button" variant="outline" size="xs" disabled={!canEdit} onClick={()=>onToggle(item.id)}>
+      {excluded?'제외 취소':'반영 제외'}
+     </Button>}
+    </div>
+    {item.note&&<p><FinancialText value={item.note}/></p>}
+   </li>;
+  })}
  </ul>;
 }
 
@@ -58,22 +71,33 @@ export function IncentiveRowEditor({editing,onClose,onSaved,onAccessDenied}:{edi
  const [status,setStatus]=useState<IncentiveRow['status']>(row?.status??'draft');
  const [source,setSource]=useState(row?.source??''),[note,setNote]=useState(row?.note??'');
  const [extraRevenue,setExtraRevenue]=useState(''),[extraCost,setExtraCost]=useState(''),[extraNote,setExtraNote]=useState('');
+ const [excludedIds,setExcludedIds]=useState<ReadonlySet<string>>(()=>new Set());
  const [saving,setSaving]=useState(false),[error,setError]=useState(''),[conflict,setConflict]=useState(false);
  const busy=useRef(false),alive=useRef(true);
  useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
  const gross=row?.revenueBasis?.kind==='gross-vat-inclusive';
  const draft:IncentiveRow=addOnly?row:{...row,id:row?.id??'new',from,to,revenue,eligibleCosts:Number(costs),status,source:source.trim(),note:note.trim()};
  const previousAdjustments=row?.adjustments??[];
+ const retainedAdjustments=previousAdjustments.filter(item=>!canExcludeAdjustment(item)||!excludedIds.has(item.id));
  const addFields=[{kind:'revenue' as const,raw:extraRevenue.trim()},{kind:'cost' as const,raw:extraCost.trim()}].filter(item=>item.raw.length>0);
- const hasRoom=previousAdjustments.length+Math.max(1,addFields.length)<=50;
- const validAdjustments=addFields.length>0&&hasRoom&&addFields.every(item=>/^[1-9]\d{0,12}$/.test(item.raw));
+ const hasRoom=retainedAdjustments.length+addFields.length<=50;
+ const hasAdjustmentChanges=addFields.length>0||retainedAdjustments.length<previousAdjustments.length;
+ const validAdjustments=hasAdjustmentChanges&&hasRoom&&addFields.every(item=>/^[1-9]\d{0,12}$/.test(item.raw));
  const overlaps=period.rows.some(item=>item.id!==row?.id&&item.from<=to&&item.to>=from);
  const valid=(addOnly?validAdjustments:from>=period.from&&to<=maxDate&&!overlaps&&/^\d+$/.test(costs))&&incentiveRowSchema.safeParse(draft).success;
+ function toggleExclusion(id:string){
+  setExcludedIds(previous=>{
+   const next=new Set(previous);
+   if(next.has(id))next.delete(id);
+   else next.add(id);
+   return next;
+  });
+ }
  async function save(event:FormEvent){
   event.preventDefault();if(!valid||busy.current||!amountsVisible||conflict)return;
   const updated:IncentiveRow={...draft,id:row?.id??crypto.randomUUID()};
   if(addOnly){
-   updated.adjustments=[...previousAdjustments,...addFields.map(({kind,raw})=>({id:crypto.randomUUID(),kind,amount:Number(raw),note:extraNote.trim()}))];
+   updated.adjustments=[...retainedAdjustments,...addFields.map(({kind,raw})=>({id:crypto.randomUUID(),kind,amount:Number(raw),note:extraNote.trim()}))];
   }
   if(!incentiveRowSchema.safeParse(updated).success){setError('입력 금액과 추가 내역의 메모를 확인해주세요.');return;}
   busy.current=true;setSaving(true);setError('');
@@ -89,7 +113,7 @@ export function IncentiveRowEditor({editing,onClose,onSaved,onAccessDenied}:{edi
  return <Dialog open onOpenChange={open=>{if(!open&&!busy.current)onClose();}}><DialogContent className="incentive-editor" onEscapeKeyDown={event=>{if(saving)event.preventDefault();}} onInteractOutside={event=>{if(saving)event.preventDefault();}}>
   <DialogHeader>
    <DialogTitle>{addOnly?'매출·비용 추가':row?'월별 내역 수정':'월별 내역 추가'}</DialogTitle>
-   <DialogDescription>{addOnly?<><time dateTime={row.from}>{row.from}</time> ~ <time dateTime={row.to}>{row.to}</time> 정산에 금액을 더합니다.</>:'매출과 인정 비용의 근거를 기록합니다.'}</DialogDescription>
+   <DialogDescription>{addOnly?<><time dateTime={row.from}>{row.from}</time> ~ <time dateTime={row.to}>{row.to}</time> 정산에 저장한 추가·제외 내역을 반영합니다.</>:'매출과 인정 비용의 근거를 기록합니다.'}</DialogDescription>
   </DialogHeader>
   <form onSubmit={event=>void save(event)}>
    {addOnly?<fieldset disabled={saving}>
@@ -102,7 +126,7 @@ export function IncentiveRowEditor({editing,onClose,onSaved,onAccessDenied}:{edi
     {!hasRoom&&<p className="incentive-error" role="status">이 기간에는 추가 내역을 최대 50건까지 저장할 수 있습니다.</p>}
     {previousAdjustments.length>0&&<section className="incentive-existing-adjustments">
      <h3>이미 반영된 추가 금액</h3>
-     <AdjustmentList items={previousAdjustments}/>
+     <AdjustmentList items={previousAdjustments} excludedIds={excludedIds} canEdit={amountsVisible&&!conflict} onToggle={toggleExclusion}/>
     </section>}
    </fieldset>:<fieldset disabled={saving}>
     <div className="incentive-editor-dates"><label>시작일<Input type="date" aria-label="정산 내역 시작일" min={period.from} max={maxDate} value={from} onChange={event=>setFrom(event.target.value)}/></label><label>종료일<Input type="date" aria-label="정산 내역 종료일" min={period.from} max={maxDate} value={to} onChange={event=>setTo(event.target.value)}/></label></div>

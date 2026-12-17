@@ -242,13 +242,20 @@ test('세부 자료가 없는 월은 저장된 기준액과 추가 금액만 보
 
 test('추가 입력창은 별도 필드와 기존 추가 내역을 표시하고 원본 수정 필드를 열지 않는다',()=>{
  const input=period(),row=input.rows[0];
- row.adjustments=[{id:'existing-cost',kind:'cost',amount:278003,note:'기존 추가 산출 근거 287,004원'}];
+ row.adjustments=[
+  {id:'existing-cost',kind:'cost',amount:278003,note:'기존 추가 산출 근거 287,004원'},
+  {id:'existing-revenue',kind:'revenue',amount:273009,note:'추가 매출 산출 근거'},
+  {id:'clobe-bank:10000000-0000-4000-8000-000000000000:105',kind:'cost',amount:311003,note:'은행 거래 산출 근거'},
+ ];
  const props={editing:{period:input,version:3,row,mode:'adjustments'},onClose(){},onSaved(){}};
  const html=render(views.IncentiveRowEditor,props);
- for(const value of ['매출·비용 추가','추가 매출 · 부가세 제외','추가 비용 · 원','추가 내역 메모','이미 반영된 추가 금액','278,003'])assert.ok(html.includes(value),value);
+ for(const value of ['매출·비용 추가','추가 매출 · 부가세 제외','추가 비용 · 원','추가 내역 메모','이미 반영된 추가 금액','278,003','추가 매출 산출 근거','은행 거래 반영'])assert.ok(html.includes(value),value);
+ assert.equal((html.match(/>반영 제외<\/button>/g)||[]).length,1);
+ assert.match(html,/<button[^>]+type="button"[^>]*>반영 제외<\/button>/);
  assert.doesNotMatch(html,/부가세 포함 원본 매출|value="1100000"/);
  const hidden=render(views.IncentiveRowEditor,props,false);
- assert.doesNotMatch(hidden,/278,003|287,004/);
+ assert.doesNotMatch(hidden,/278,003|287,004|273,009|311,003/);
+ assert.match(hidden,/<button[^>]+disabled=""[^>]*>반영 제외<\/button>/);
  assert.match(hidden,/금액 표시를 켜면 수정·저장/);
 });
 
