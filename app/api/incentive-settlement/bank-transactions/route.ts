@@ -3,8 +3,10 @@ import {authenticated} from '@/lib/supabase/server';
 import {clobeConfig} from '@/lib/clobe/auth';
 import {getClobeAccessToken} from '@/lib/clobe/connection';
 import {clobeImportStore} from '@/lib/clobe/import-store';
-import {IncentiveBankError, incentiveBankTransactionsHandler, type IncentiveBankMapping} from '@/lib/clobe/incentive-bank-source';
+import {IncentiveBankError, incentiveBankTransactionsHandler, signIncentiveBankEvidence, type IncentiveBankMapping} from '@/lib/clobe/incentive-bank-source';
 import {createClobeReadSession} from '@/lib/clobe/mcp';
+import {recognizedInsuranceAdvanceMonths} from '@/lib/finance/incentive-bank-review';
+import {incentivePeriodSchema} from '@/lib/finance/incentive-settlement';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -12,9 +14,7 @@ export const maxDuration = 60;
 
 const authorizedBook = z.object({
   businessName: z.string().min(1).max(200),
-  periods: z.array(z.object({
-    id: z.string().min(1).max(80), from: z.string(), to: z.string(),
-  })).max(100),
+  periods: z.array(incentivePeriodSchema).max(100),
 });
 
 const accountList = z.array(z.object({id: z.string().uuid(), name: z.string().min(1)})).max(200);
@@ -37,6 +37,7 @@ export const POST = incentiveBankTransactionsHandler({
     const periods = book.data.periods.filter(period => period.id === periodId);
     if (periods.length !== 1) throw new IncentiveBankError(400, '등록된 정산 기간을 선택해주세요.');
     const {from, to} = periods[0];
+    const months = recognizedInsuranceAdvanceMonths(book.data.periods);
     const business = await db.from('fd_businesses').select('id')
       .eq('owner_id', ownerId).eq('name', book.data.businessName).limit(2).abortSignal(signal);
     if (business.error || business.data?.length !== 1) {
@@ -69,6 +70,12 @@ export const POST = incentiveBankTransactionsHandler({
     }
     return {
       from, to, mappings, unmapped:mappings.length < parsedAccounts.data.length,
+      insuranceCoverage: months.size ? {
+        months,
+        sign: (signedPeriodId, evidence) => signIncentiveBankEvidence({
+          ownerId,userId:user.id,periodId:signedPeriodId,
+        },evidence),
+      } : undefined,
       openSession: async signal => createClobeReadSession(await getClobeAccessToken(db,ownerId),{signal}),
     };
   },

@@ -3,6 +3,12 @@ import test from 'node:test';
 import {
  applyIncentiveBankReview,
  findIncentiveBankAdjustment,
+ insuranceAdvanceId,
+ insuranceAdvanceMonth,
+ insuranceAdvanceRowMonth,
+ recognizedInsuranceAdvanceMonths,
+ validateIncentiveBankSave,
+ type IncentiveBankEvidence,
  type IncentiveBankEdit,
  type IncentiveBankRow,
 } from '../lib/finance/incentive-bank-review';
@@ -137,4 +143,57 @@ test('안정 식별자가 다른 기간에 이미 있거나 중복된 스냅샷�
  const first=reviewed.rows[0];
  const second=baseline({id:'february',from:'2028-02-01',to:'2028-02-18',adjustments:first.adjustments});
  assert.throws(()=>applyIncentiveBankReview(settings([first,second]),transaction,edit,asOf),/중복/);
+});
+
+const advanceCost = {id:insuranceAdvanceId('2027-12'),kind:'cost',amount:4567,note:'합성 보험료'} as const;
+const priorPeriod = (row:Partial<IncentiveRow>={}) => ({
+ ...settings([baseline({id:'previous-month',from:'2027-12-01',to:'2027-12-16',adjustments:[advanceCost],...row})]),
+ id:'previous-period',from:'2027-10-01',to:'2027-12-31',
+});
+const reviewedProof=(id:string,insuranceMonth?:string):IncentiveBankEvidence=>({
+ id,insuranceMonth,fetchedAt:'2028-01-08T10:00:00.000Z',signature:'synthetic-test-signature',
+});
+
+test('납부 전 비용 지정은 귀속월과 기존 수동 비용을 대조하며 인정 비용을 바꾸지 않는다',()=>{
+ const original=priorPeriod({adjustments:[{...advanceCost,id:'manual-old'}]});
+ const designated=priorPeriod();
+ assert.equal(insuranceAdvanceMonth(advanceCost.id),'2027-12');
+ assert.equal(insuranceAdvanceMonth('insurance-advance:2027-13'),undefined);
+ assert.equal(insuranceAdvanceRowMonth({from:'2027-12-15',to:'2028-01-04'}),undefined);
+ assert.deepEqual([...recognizedInsuranceAdvanceMonths([designated,settings()])],['2027-12']);
+ validateIncentiveBankSave([original,settings()], original.id,designated.rows,undefined,()=>false);
+ assert.equal(calculateIncentiveSettlement(original).totals.eligibleCosts,calculateIncentiveSettlement(designated).totals.eligibleCosts);
+ assert.throws(()=>validateIncentiveBankSave([original], original.id,
+  priorPeriod({adjustments:[{...advanceCost,amount:4568}]}).rows,undefined,()=>false),/기존 수동 비용/);
+ assert.throws(()=>recognizedInsuranceAdvanceMonths([priorPeriod({to:'2028-01-01'})]),/귀속월/);
+ assert.throws(()=>recognizedInsuranceAdvanceMonths([designated,{...designated,id:'another-contract'}]),/이미 반영/);
+});
+
+test('다음 기간에 납부한 같은 달 보험료 여러 건은 금액 관계없이 기반영으로 중복을 막는다',()=>{
+ const settled=priorPeriod();
+ const following=settings();
+ for(const id of [101,102]){
+  const unmarked = source(id,{insuranceMonth:'2027-12'});
+  const storedRows=applyIncentiveBankReview(following,unmarked,edit,asOf);
+  const row={...unmarked,coveredInsuranceMonth:'2027-12'};
+  assert.throws(()=>applyIncentiveBankReview(following,row,edit,asOf),/이미 정산에 반영/);
+  assert.throws(()=>validateIncentiveBankSave([settled,following],following.id,storedRows,reviewedProof(row.id,'2027-12'),()=>true),/이미 정산에 반영/);
+  assert.throws(()=>validateIncentiveBankSave([settled,following],following.id,storedRows,undefined,()=>true),/다시 조회/);
+  assert.deepEqual(applyIncentiveBankReview({...following,rows:storedRows},row,null,asOf),[{...following.rows[0],adjustments:[]}]);
+ }
+});
+
+test('다른 귀속월 보험료와 일반 출금만 최신 증거로 새로 반영하고 기존 은행 식별자 중복을 막는다',()=>{
+ const settled=priorPeriod();
+ const current=settings();
+ for(const month of ['2028-01',undefined]){
+  const row=source(201,{insuranceMonth:month});
+  const rows=applyIncentiveBankReview(current,row,edit,asOf);
+  const evidence=reviewedProof(row.id,month);
+  validateIncentiveBankSave([settled,current],current.id,rows,evidence,value=>value===evidence);
+  assert.throws(()=>validateIncentiveBankSave([settled,current],current.id,rows,evidence,()=>false),/다시 조회/);
+  validateIncentiveBankSave([settled,{...current,rows}],current.id,rows,undefined,()=>false);
+  const other=priorPeriod({adjustments:[advanceCost,{id:row.id,...edit}]});
+  assert.throws(()=>validateIncentiveBankSave([other,current],current.id,rows,evidence,()=>true),/같은 은행 거래/);
+ }
 });

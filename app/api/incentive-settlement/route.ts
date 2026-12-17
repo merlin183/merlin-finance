@@ -2,6 +2,8 @@ import {z} from 'zod';
 import {assertSameOrigin, authenticated} from '@/lib/supabase/server';
 import {incentivePeriodSchema, incentiveRowSchema} from '@/lib/finance/incentive-settlement';
 import {attachIncentiveBreakdowns} from '@/lib/finance/incentive-breakdown-source';
+import {validateIncentiveBankSave} from '@/lib/finance/incentive-bank-review';
+import {verifyIncentiveBankEvidence} from '@/lib/clobe/incentive-bank-source';
 
 const headers = {'Cache-Control': 'private, no-store'};
 const requestLimit = 256 * 1024;
@@ -14,6 +16,12 @@ const saveRequest = z.object({
   version: z.number().int().positive().max(2147483647),
   periodId: z.string().min(1).max(80),
   rows: z.array(incentiveRowSchema).max(366),
+  bankEvidence: z.object({
+    id: z.string().min(1).max(80),
+    insuranceMonth: z.string().regex(/^\d{4}-(?:0[1-9]|1[0-2])$/).optional(),
+    fetchedAt: z.string().datetime({precision:3}),
+    signature: z.string().regex(/^[a-f0-9]{64}$/),
+  }).strict().optional(),
 }).strict();
 
 function failure(message: string, status: number) {
@@ -85,7 +93,7 @@ export async function POST(request: Request) {
     return failure('허용되지 않은 요청입니다.', 403);
   }
   try {
-    const {db, ownerId} = await authenticated();
+    const {db, user, ownerId} = await authenticated();
     const {data: current, error: readError} = await db.rpc('fd_incentive_settlement_read');
     if (readError) return databaseFailure(readError);
     const book = reportedBook.safeParse(current);
@@ -102,11 +110,18 @@ export async function POST(request: Request) {
     const parsed = saveRequest.safeParse(raw);
     if (!parsed.success) return failure('정산 기간, 금액과 근거를 확인하세요.', 400);
 
-    const {periodId, rows, version} = parsed.data;
+    const {periodId, rows, version, bankEvidence} = parsed.data;
     if (version !== book.data.version) return databaseFailure({message: 'INCENTIVE_STALE'});
     const target = book.data.periods.find(period => period.id === periodId);
     if (!target || !incentivePeriodSchema.safeParse({...target, rows}).success) {
       return databaseFailure({message: 'INCENTIVE_INVALID_ROWS'});
+    }
+    try {
+      validateIncentiveBankSave(book.data.periods, periodId, rows, bankEvidence, evidence=>{
+        return verifyIncentiveBankEvidence({ownerId,userId:user.id,periodId},evidence);
+      });
+    } catch (error) {
+      return failure(error instanceof Error ? error.message : '은행 정산 반영 정보를 확인해주세요.', 400);
     }
     const storedRows = rows.map(row => {
       const storedRow = {...row};

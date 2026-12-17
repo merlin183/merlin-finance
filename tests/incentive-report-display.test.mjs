@@ -252,11 +252,38 @@ test('추가 입력창은 별도 필드와 기존 추가 내역을 표시하고 
  for(const value of ['매출·비용 추가','추가 매출 · 부가세 제외','추가 비용 · 원','추가 내역 메모','이미 반영된 추가 금액','278,003','추가 매출 산출 근거','은행 거래 반영'])assert.ok(html.includes(value),value);
  assert.equal((html.match(/>반영 제외<\/button>/g)||[]).length,1);
  assert.match(html,/<button[^>]+type="button"[^>]*>반영 제외<\/button>/);
+ assert.equal((html.match(/>4대보험 납부 전 반영<\/button>/g)||[]).length,1);
  assert.doesNotMatch(html,/부가세 포함 원본 매출|value="1100000"/);
  const hidden=render(views.IncentiveRowEditor,props,false);
  assert.doesNotMatch(hidden,/278,003|287,004|273,009|311,003/);
  assert.match(hidden,/<button[^>]+disabled=""[^>]*>반영 제외<\/button>/);
+ assert.match(hidden,/<button[^>]+disabled=""[^>]*>4대보험 납부 전 반영<\/button>/);
  assert.match(hidden,/금액 표시를 켜면 수정·저장/);
+});
+
+test('4대보험 납부 전 반영 지정은 한 달의 수동 비용에 적용하고 같은 월의 기존 지정이 있으면 제공하지 않는다',()=>{
+ const input=period(),row=input.rows[0];
+ row.adjustments=[{id:'manual-insurance',kind:'cost',amount:308751,note:'합성 보험 근거'}];
+ const props={editing:{period:input,version:1,row,mode:'adjustments'},onClose(){},onSaved(){}};
+ const other={...period(),id:'other-period'};
+ other.rows[0].adjustments=[{...row.adjustments[0],id:'insurance-advance:2028-01'}];
+ const covered=render(views.IncentiveRowEditor,{...props,editing:{...props.editing,periods:[input,other]}});
+ assert.doesNotMatch(covered,/>4대보험 납부 전 반영<\/button>/);
+ const spanning={...row,to:'2028-02-11'};
+ assert.doesNotMatch(render(views.IncentiveRowEditor,{...props,editing:{...props.editing,row:spanning}}),/>4대보험 납부 전 반영<\/button>/);
+
+ row.adjustments[0].id='insurance-advance:2028-01';
+ const designated=render(views.IncentiveRowEditor,props);
+ assert.match(designated,/4대보험 · 납부 전 반영/);
+ assert.doesNotMatch(designated,/>4대보험 납부 전 반영<\/button>/);
+ const result=settlement.calculateIncentiveSettlement(input);
+ const summary=render(breakdown.IncentiveMonthlyCostBreakdown,{total:result.monthlyAllocations[0].eligibleCosts,rows:result.rows});
+ assert.match(summary,/<summary>[^]*?4대보험[^]*?납부 전 반영[^]*?308,751원[^]*?<\/summary>/);
+ assert.match(render(breakdown.IncentiveMonthBreakdown,{row:result.rows[0],kind:'cost'}),/<summary>[^]*?4대보험[^]*?납부 전 반영[^]*?308,751원[^]*?<\/summary>/);
+ const hidden=render(breakdown.IncentiveMonthlyCostBreakdown,{total:result.monthlyAllocations[0].eligibleCosts,rows:result.rows},false);
+ assert.match(hidden,/<summary>[^]*?납부 전 반영[^]*?data-financial-masked="true"/);
+ assert.doesNotMatch(hidden,/308,751|합성 보험 근거/);
+ assert.equal(result.monthlyAllocations[0].eligibleCosts,input.rows[0].eligibleCosts+308751);
 });
 
 test('정산 화면은 실제 분수에서 소수점을 버리고 손실 부호를 보존한다',()=>{
@@ -275,6 +302,21 @@ test('정산 화면은 실제 분수에서 소수점을 버리고 손실 부호�
 const deposit=()=>({id:'clobe-bank:10000000-0000-4000-8000-000000000000:100',date:'2028-01-08',time:'12:06:22',account:'합성 은행 계좌',
  description:'합성 매출 입금 상호',direction:'in',amount:255667,category:'합성 입금 분류'});
 const withdrawal=()=>({...deposit(),id:'clobe-bank:10000000-0000-4000-8000-000000000000:101',description:'합성 외주 출금 상호',direction:'out',amount:778899,category:'합성 출금 분류'});
+
+test('이전 귀속 보험료는 은행 출금을 보여주고 비용 선택은 막으며 기존 반영을 제외할 수 있다',()=>{
+ const input=period(),row={...withdrawal(),insuranceMonth:'2027-12',coveredInsuranceMonth:'2027-12'};
+ const table=render(bank.IncentiveBankTable,{rows:[row],period:input,onSelect(){}});
+ assert.match(table,/기반영[^]*?2027-12 귀속 4대보험/);
+ assert.match(table,/<button[^>]+disabled=""[^>]*>선택<\/button>/);
+ assert.match(table,/−778,899원/);
+ input.rows[0].adjustments=[{id:row.id,kind:'cost',amount:652241,note:'합성 반영 비용'}];
+ const editor=render(bank.IncentiveBankEditor,{editing:{period:input,version:1,row},onClose(){},async onSave(){}});
+ assert.match(editor,/2027-12 귀속 4대보험은 납부 전 반영했습니다/);
+ assert.match(editor,/<button[^>]+disabled=""[^>]*>정산 반영<\/button>/);
+ const remove=editor.match(/<button[^>]+>반영 제외<\/button>/)?.[0];
+ assert.ok(remove);
+ assert.doesNotMatch(remove,/\sdisabled=""/);
+});
 
 test('은행 거래 표는 입금과 출금, 원본 금액과 선택 반영 금액을 구분한다',()=>{
  const input=period(),incoming=deposit(),outgoing=withdrawal();

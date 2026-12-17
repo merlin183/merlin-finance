@@ -2,6 +2,7 @@
 
 import {ChevronRight} from 'lucide-react';
 import {Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger} from '@/components/ui/dialog';
+import {insuranceAdvanceMonth} from '@/lib/finance/incentive-bank-review';
 import {calculateIncentiveRevenueAttribution,type IncentiveAdjustment,type IncentiveBreakdownLine,type IncentiveExactAmount,type IncentiveSettlementResult} from '@/lib/finance/incentive-settlement';
 import {FinancialValue} from './financial-visibility';
 
@@ -39,18 +40,23 @@ function SourceLines({lines,excluded=false}:{lines:IncentiveBreakdownLine[];excl
  </ul>;
 }
 
-function CostGroups({lines}:{lines:IncentiveBreakdownLine[]}){
- const groups = new Map<string,{lines:IncentiveBreakdownLine[];total:bigint}>();
+type CostLine=IncentiveBreakdownLine & {insuranceAdvance?:true};
+
+function CostGroups({lines}:{lines:CostLine[]}){
+ const groups = new Map<string,{lines:CostLine[];total:bigint;advance:bigint}>();
  for(const line of lines){
   const group = groups.get(line.group);
-  if(group){group.lines.push(line);group.total+=BigInt(line.amount);}
-  else groups.set(line.group,{lines:[line],total:BigInt(line.amount)});
+  const value=BigInt(line.amount),advance=line.insuranceAdvance?value:BigInt(0);
+  if(group){group.lines.push(line);group.total+=value;group.advance+=advance;}
+  else groups.set(line.group,{lines:[line],total:value,advance});
  }
  return <div className="incentive-breakdown-groups">
   {Array.from(groups,([label,group])=><details key={label}>
    <summary>
     <ChevronRight size={15} aria-hidden="true"/>
-    <span><FinancialValue value={label}/> <small>{group.lines.length}건</small></span>
+    <span><FinancialValue value={label}/> <small>{group.lines.length}건</small>
+     {group.advance>BigInt(0)&&<small> · 납부 전 반영{group.advance!==group.total&&<> <FinancialValue value={formatIncentiveAmount(group.advance)}/>원</>}</small>}
+    </span>
     <Money value={group.total}/>
    </summary>
    <SourceLines lines={group.lines}/>
@@ -58,6 +64,10 @@ function CostGroups({lines}:{lines:IncentiveBreakdownLine[]}){
  </div>;
 }
 
+const isInsuranceAdvance=(item:IncentiveAdjustment)=>item.kind==='cost'&&!!insuranceAdvanceMonth(item.id);
+function insuranceAdvanceLine(item:IncentiveAdjustment):CostLine|undefined{
+ return isInsuranceAdvance(item)?{group:'4대보험',label:'납부 전 반영',amount:item.amount,source:item.note,insuranceAdvance:true}:undefined;
+}
 const adjustmentSource=(item:IncentiveAdjustment)=>item.id.startsWith('clobe-bank:')?'은행 거래 반영':'직접 추가';
 
 function AdjustmentLines({items}:{items:IncentiveAdjustment[]}){
@@ -83,7 +93,8 @@ export function IncentiveMonthBreakdown({row,kind}:{row:Month;kind:DetailKind}){
  const base = revenue?row.baseRevenue:row.baseEligibleCosts;
  const lines = row.breakdown?.[kind]??[];
  const excludedCosts = revenue?[]:row.breakdown?.excludedCosts??[];
- const adjustments = row.adjustments.filter(item=>item.kind===kind);
+ const advanceLines = revenue?[]:row.adjustments.flatMap(item=>insuranceAdvanceLine(item)??[]);
+ const adjustments = row.adjustments.filter(item=>item.kind===kind&&!isInsuranceAdvance(item));
  const adjustmentTotal = adjustments.reduce((sum,item)=>sum+item.amount,0);
  const difference = revenue?row.revenueBreakdownDifference:row.costBreakdownDifference;
  const hasDifference = typeof difference==='number'?difference!==0:!!difference&&difference.numerator!=='0';
@@ -105,6 +116,9 @@ export function IncentiveMonthBreakdown({row,kind}:{row:Month;kind:DetailKind}){
     </dl>
    </>:<p className="incentive-breakdown-empty">기준 {label}의 세부 자료가 등록되지 않았습니다.</p>}
   </section>
+  {advanceLines.length>0&&<section className="incentive-breakdown-section" aria-label="4대보험 납부 전 반영">
+   <CostGroups lines={advanceLines}/>
+  </section>}
   {adjustments.length>0&&<section className="incentive-breakdown-section" aria-label={`추가 ${label}`}>
    <div className="incentive-breakdown-section-heading"><h3>추가 {label}</h3><Money value={adjustmentTotal}/></div>
    <AdjustmentLines items={adjustments}/>
@@ -114,7 +128,7 @@ export function IncentiveMonthBreakdown({row,kind}:{row:Month;kind:DetailKind}){
 }
 
 export function IncentiveMonthlyCostBreakdown({total,rows}:{total:number;rows:Month[]}){
- const lines:IncentiveBreakdownLine[]=[],excludedCosts:IncentiveBreakdownLine[]=[],adjustments:IncentiveAdjustment[]=[];
+ const lines:CostLine[]=[],excludedCosts:IncentiveBreakdownLine[]=[],adjustments:IncentiveAdjustment[]=[];
  const reconciliation:{id:string;label:string;amount:number}[]=[];
  for(const row of rows){
   lines.push(...(row.breakdown?.cost??[]));
@@ -127,6 +141,8 @@ export function IncentiveMonthlyCostBreakdown({total,rows}:{total:number;rows:Mo
   const classifications=new Map(row.breakdown?.costAdjustmentGroups?.map(item=>[item.id,item]));
   for(const adjustment of row.adjustments){
    if(adjustment.kind!=='cost')continue;
+   const advance=insuranceAdvanceLine(adjustment);
+   if(advance){lines.push(advance);continue;}
    const group=classifications.get(adjustment.id);
    if(group){
     const source=adjustmentSource(adjustment);

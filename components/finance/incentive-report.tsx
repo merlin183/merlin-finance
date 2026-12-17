@@ -5,6 +5,7 @@ import {Plus,RefreshCw} from 'lucide-react';
 import {Button} from '@/components/ui/button';
 import {Input} from '@/components/ui/input';
 import {Dialog,DialogContent,DialogDescription,DialogHeader,DialogTitle} from '@/components/ui/dialog';
+import {insuranceAdvanceId,insuranceAdvanceMonth,insuranceAdvanceRowMonth,recognizedInsuranceAdvanceMonths,type IncentiveBankEvidence} from '@/lib/finance/incentive-bank-review';
 import {calculateIncentiveSettlement,incentiveRowSchema,type IncentiveAdjustment,type IncentivePeriod,type IncentiveRow,type IncentiveSettlementResult} from '@/lib/finance/incentive-settlement';
 import {calendarMonthRange} from '@/lib/finance/transaction-calendar';
 import {addDays,today} from '@/lib/finance/format';
@@ -17,7 +18,7 @@ import './incentive-report.css';
 
 type Envelope={businessName:string;periods:IncentivePeriod[];version:number};
 type EditMode='adjustments';
-type Editing={period:IncentivePeriod;version:number;row?:IncentiveRow;mode?:EditMode};
+type Editing={period:IncentivePeriod;version:number;row?:IncentiveRow;mode?:EditMode;periods?:readonly IncentivePeriod[]};
 class IncentiveRequestError extends Error{
  constructor(message:string,readonly status:number){super(message);}
 }
@@ -27,18 +28,29 @@ const statusLabel=(status:IncentiveRow['status'])=>status==='reviewed'?'자료 �
 const isBankAdjustment=(item:IncentiveAdjustment)=>item.id.startsWith('clobe-bank:');
 const canExcludeAdjustment=(item:IncentiveAdjustment)=>item.kind==='cost'&&!isBankAdjustment(item);
 
-function AdjustmentList({items,excludedIds,canEdit,onToggle}:{items:IncentiveAdjustment[];excludedIds:ReadonlySet<string>;canEdit:boolean;onToggle:(id:string)=>void}){
+function AdjustmentList({items,excludedIds,canEdit,onToggle,insuranceDesignation,onDesignate}:{
+ items:IncentiveAdjustment[];excludedIds:ReadonlySet<string>;canEdit:boolean;onToggle:(id:string)=>void;
+ insuranceDesignation:string|null;onDesignate?: (id:string)=>void;
+}){
  return <ul className="incentive-adjustment-list">
   {items.map(item=>{
    const canExclude=canExcludeAdjustment(item);
    const excluded=canExclude&&excludedIds.has(item.id);
+   const insurance=item.kind==='cost'&&!!insuranceAdvanceMonth(item.id);
+   const designating=insuranceDesignation===item.id;
    return <li key={item.id}>
     <div className="flex-wrap">
-     <span>{item.kind==='revenue'?'추가 매출':'추가 비용'}{excluded&&<span role="status"> · 제외 예정</span>}</span>
+     <span>{insurance?'4대보험 · 납부 전 반영':item.kind==='revenue'?'추가 매출':'추가 비용'}
+      {excluded&&<span role="status"> · 제외 예정</span>}
+      {designating&&<span role="status"> · 4대보험 납부 전 반영 예정</span>}
+     </span>
      <strong><FinancialValue value={amount(item.amount)}/>원</strong>
      {isBankAdjustment(item)&&<span>은행 거래 반영</span>}
-     {canExclude&&<Button type="button" variant="outline" size="xs" disabled={!canEdit} onClick={()=>onToggle(item.id)}>
+     {canExclude&&<Button type="button" variant="outline" size="xs" disabled={!canEdit||designating} onClick={()=>onToggle(item.id)}>
       {excluded?'제외 취소':'반영 제외'}
+     </Button>}
+     {onDesignate&&canExclude&&!insurance&&(!insuranceDesignation||designating)&&<Button type="button" variant="outline" size="xs" disabled={!canEdit||excluded} onClick={()=>onDesignate(item.id)}>
+      {designating?'지정 취소':'4대보험 납부 전 반영'}
      </Button>}
     </div>
     {item.note&&<p><FinancialText value={item.note}/></p>}
@@ -47,7 +59,7 @@ function AdjustmentList({items,excludedIds,canEdit,onToggle}:{items:IncentiveAdj
  </ul>;
 }
 
-async function request(body?:{version:number;periodId:string;rows:IncentiveRow[]},signal?:AbortSignal):Promise<Envelope>{
+async function request(body?:{version:number;periodId:string;rows:IncentiveRow[];bankEvidence?:IncentiveBankEvidence},signal?:AbortSignal):Promise<Envelope>{
  const response=await fetch('/api/incentive-settlement',{method:body?'POST':'GET',cache:'no-store',signal,...(body?{headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})});
  const result=await response.json().catch(()=>null) as (Envelope&{error?:string})|null;
  if(!response.ok){
@@ -72,6 +84,7 @@ export function IncentiveRowEditor({editing,onClose,onSaved,onAccessDenied}:{edi
  const [source,setSource]=useState(row?.source??''),[note,setNote]=useState(row?.note??'');
  const [extraRevenue,setExtraRevenue]=useState(''),[extraCost,setExtraCost]=useState(''),[extraNote,setExtraNote]=useState('');
  const [excludedIds,setExcludedIds]=useState<ReadonlySet<string>>(()=>new Set());
+ const [insuranceDesignation,setInsuranceDesignation]=useState<string|null>(null);
  const [saving,setSaving]=useState(false),[error,setError]=useState(''),[conflict,setConflict]=useState(false);
  const busy=useRef(false),alive=useRef(true);
  useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
@@ -79,9 +92,12 @@ export function IncentiveRowEditor({editing,onClose,onSaved,onAccessDenied}:{edi
  const draft:IncentiveRow=addOnly?row:{...row,id:row?.id??'new',from,to,revenue,eligibleCosts:Number(costs),status,source:source.trim(),note:note.trim()};
  const previousAdjustments=row?.adjustments??[];
  const retainedAdjustments=previousAdjustments.filter(item=>!canExcludeAdjustment(item)||!excludedIds.has(item.id));
+ const insuranceMonth=addOnly?insuranceAdvanceRowMonth(row):undefined;
+ const canDesignateInsurance=!!insuranceMonth&&!recognizedInsuranceAdvanceMonths(editing.periods??[period]).has(insuranceMonth);
+ const insuranceTarget=canDesignateInsurance&&insuranceMonth&&retainedAdjustments.find(item=>item.id===insuranceDesignation&&canExcludeAdjustment(item)&&!insuranceAdvanceMonth(item.id));
  const addFields=[{kind:'revenue' as const,raw:extraRevenue.trim()},{kind:'cost' as const,raw:extraCost.trim()}].filter(item=>item.raw.length>0);
  const hasRoom=retainedAdjustments.length+addFields.length<=50;
- const hasAdjustmentChanges=addFields.length>0||retainedAdjustments.length<previousAdjustments.length;
+ const hasAdjustmentChanges=addFields.length>0||retainedAdjustments.length<previousAdjustments.length||!!insuranceTarget;
  const validAdjustments=hasAdjustmentChanges&&hasRoom&&addFields.every(item=>/^[1-9]\d{0,12}$/.test(item.raw));
  const overlaps=period.rows.some(item=>item.id!==row?.id&&item.from<=to&&item.to>=from);
  const valid=(addOnly?validAdjustments:from>=period.from&&to<=maxDate&&!overlaps&&/^\d+$/.test(costs))&&incentiveRowSchema.safeParse(draft).success;
@@ -97,7 +113,8 @@ export function IncentiveRowEditor({editing,onClose,onSaved,onAccessDenied}:{edi
   event.preventDefault();if(!valid||busy.current||!amountsVisible||conflict)return;
   const updated:IncentiveRow={...draft,id:row?.id??crypto.randomUUID()};
   if(addOnly){
-   updated.adjustments=[...retainedAdjustments,...addFields.map(({kind,raw})=>({id:crypto.randomUUID(),kind,amount:Number(raw),note:extraNote.trim()}))];
+   const adjustments=retainedAdjustments.map(item=>insuranceMonth&&item===insuranceTarget?{...item,id:insuranceAdvanceId(insuranceMonth)}:item);
+   updated.adjustments=[...adjustments,...addFields.map(({kind,raw})=>({id:crypto.randomUUID(),kind,amount:Number(raw),note:extraNote.trim()}))];
   }
   if(!incentiveRowSchema.safeParse(updated).success){setError('입력 금액과 추가 내역의 메모를 확인해주세요.');return;}
   busy.current=true;setSaving(true);setError('');
@@ -126,7 +143,8 @@ export function IncentiveRowEditor({editing,onClose,onSaved,onAccessDenied}:{edi
     {!hasRoom&&<p className="incentive-error" role="status">이 기간에는 추가 내역을 최대 50건까지 저장할 수 있습니다.</p>}
     {previousAdjustments.length>0&&<section className="incentive-existing-adjustments">
      <h3>이미 반영된 추가 금액</h3>
-     <AdjustmentList items={previousAdjustments} excludedIds={excludedIds} canEdit={amountsVisible&&!conflict} onToggle={toggleExclusion}/>
+     <AdjustmentList items={previousAdjustments} excludedIds={excludedIds} canEdit={amountsVisible&&!conflict} onToggle={toggleExclusion}
+      insuranceDesignation={insuranceDesignation} onDesignate={canDesignateInsurance?id=>setInsuranceDesignation(previous=>previous===id?null:id):undefined}/>
     </section>}
    </fieldset>:<fieldset disabled={saving}>
     <div className="incentive-editor-dates"><label>시작일<Input type="date" aria-label="정산 내역 시작일" min={period.from} max={maxDate} value={from} onChange={event=>setFrom(event.target.value)}/></label><label>종료일<Input type="date" aria-label="정산 내역 종료일" min={period.from} max={maxDate} value={to} onChange={event=>setTo(event.target.value)}/></label></div>
@@ -322,9 +340,9 @@ export function IncentiveReportView(){
     {loading&&!data?<p role="status">정산 자료를 불러오는 중…</p>:error?<p role="alert" className="incentive-error"><FinancialText value={error}/></p>:!period?<p>{forbidden?'이 자료를 볼 수 있는 계정으로 확인해주세요.':'등록된 정산 기간이 없습니다.'}</p>:<p>계약 기준과 입력 자료를 바탕으로 계산합니다. 급여·인센티브의 지급 승인을 뜻하지 않습니다.</p>}
    </div>
   </Panel>
-  {period&&data&&<IncentivePeriodReport period={period} onEdit={(row,mode)=>setEditing({period,version:data.version,row,mode})} bankReview={
-   <IncentiveBankReview key={period.id} period={period} version={data.version} onAccessDenied={denyAccess} onSave={async(version,rows)=>{
-    try{acceptBook(await request({version,periodId:period.id,rows}));}
+  {period&&data&&<IncentivePeriodReport period={period} onEdit={(row,mode)=>setEditing({period,periods:data.periods,version:data.version,row,mode})} bankReview={
+   <IncentiveBankReview key={period.id} period={period} periods={data.periods} version={data.version} onAccessDenied={denyAccess} onSave={async(version,rows,bankEvidence)=>{
+    try{acceptBook(await request({version,periodId:period.id,rows,bankEvidence}));}
     catch(cause){
      if(cause instanceof IncentiveRequestError&&(cause.status===401||cause.status===403))denyAccess(cause.status);
      throw cause;

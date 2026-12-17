@@ -1,5 +1,7 @@
+import {timingSafeEqual} from 'node:crypto';
 import {z} from 'zod';
-import type {IncentiveBankRow, IncentiveBankSnapshot} from '../finance/incentive-bank-review';
+import type {IncentiveBankEvidence, IncentiveBankRow, IncentiveBankSnapshot} from '../finance/incentive-bank-review';
+import {signClobeImport} from './import-security';
 import {ClobeReadError, type ClobeReadSession} from './mcp';
 import {clobeReadApiError, parseClobeTransactionPage, readClobeAccounts, validClobeDate} from './read';
 import type {ClobeScrapingStatus, ClobeTransactionsRequest} from './types';
@@ -16,6 +18,10 @@ type AuthorizedScope = {
   to: string;
   mappings: IncentiveBankMapping[];
   unmapped: boolean;
+  insuranceCoverage?: {
+    months: ReadonlySet<string>;
+    sign: (periodId:string, evidence:UnsignedBankEvidence)=>string;
+  };
   openSession: (signal: AbortSignal) => Promise<ClobeReadSession>;
 };
 
@@ -39,6 +45,30 @@ const pageSize = 100;
 const maxPages = 100;
 const maxRows = 10000;
 const queryTimeout = 43000;
+const evidenceLifetimeMs = 2 * 60 * 60 * 1000;
+type UnsignedBankEvidence = Omit<IncentiveBankEvidence,'signature'>;
+type BankEvidenceScope = {ownerId:string;userId:string;periodId:string};
+type BankSigningKey = Parameters<typeof signClobeImport>[4];
+
+/** The two joined values are the original provider name and debit detail. */
+export function clobeInsuranceCoverageMonth(row: Pick<IncentiveBankRow,'direction'|'description'>):string|undefined {
+  if (row.direction !== 'out') return undefined;
+  const match = /^국민건강보험공단\s*·\s*(?:국민건강|국민연금|고용보험|산재보험)(\d{2})(0[1-9]|1[0-2])$/.exec(row.description.normalize('NFKC').trim());
+  return match ? `20${match[1]}-${match[2]}` : undefined;
+}
+
+export function signIncentiveBankEvidence(scope: BankEvidenceScope, evidence: UnsignedBankEvidence, key?:BankSigningKey):string {
+  const payload = JSON.stringify([scope.periodId, evidence.id, evidence.insuranceMonth ?? null, evidence.fetchedAt]);
+  return signClobeImport('incentive-bank-evidence-v1', payload, scope.userId, scope.ownerId, key);
+}
+
+export function verifyIncentiveBankEvidence(scope: BankEvidenceScope, evidence: IncentiveBankEvidence, now = Date.now(), key?:BankSigningKey):boolean {
+  const age = now - Date.parse(evidence.fetchedAt);
+  if (!Number.isFinite(age) || age < 0 || age > evidenceLifetimeMs || !/^[a-f0-9]{64}$/.test(evidence.signature)) return false;
+  const provided = Buffer.from(evidence.signature,'hex');
+  const expected = Buffer.from(signIncentiveBankEvidence(scope,evidence,key),'hex');
+  return timingSafeEqual(provided,expected);
+}
 
 async function readPeriodId(request: Request) {
   const mime = request.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
@@ -91,6 +121,7 @@ async function readAccount(
   scraping: ClobeScrapingStatus,
   signal: AbortSignal,
   now: () => number,
+  evidenceFor: (row:IncentiveBankRow)=>Partial<IncentiveBankRow>,
 ) {
   const rows: IncentiveBankRow[] = [];
   const seenIds = new Set<string>();
@@ -119,16 +150,17 @@ async function readAccount(
         throw new ClobeReadError('invalid_response');
       }
       seenIds.add(row.id);
-      const previewRow = {
+      const previewRow: IncentiveBankRow = {
         id: `clobe-bank:${mapping.accountId}:${row.id}`,
         date: row.date, time: row.time, account: mapping.account,
         description: row.description, direction: row.direction, amount: row.amount, category: row.category,
       };
-      bytes += Buffer.byteLength(JSON.stringify(previewRow)) + 1;
+      const verifiedRow = {...previewRow,...evidenceFor(previewRow)};
+      bytes += Buffer.byteLength(JSON.stringify(verifiedRow)) + 1;
       if (bytes > maxResponseBytes || rows.length >= maxRows || (total !== null && seenIds.size > total)) {
         throw new ClobeReadError('invalid_response');
       }
-      rows.push(previewRow);
+      rows.push(verifiedRow);
     }
     if (!page.hasNext) {
       if (total !== null && seenIds.size !== total) throw new ClobeReadError('invalid_response');
@@ -144,11 +176,22 @@ async function readAccount(
 async function readIncentiveBankPreview(
   session: ClobeReadSession,
   periodId: string,
-  scope: Pick<AuthorizedScope, 'from' | 'to' | 'mappings' | 'unmapped'>,
+  scope: Pick<AuthorizedScope, 'from' | 'to' | 'mappings' | 'unmapped' | 'insuranceCoverage'>,
   signal: AbortSignal,
   now: () => number = Date.now,
 ): Promise<IncentiveBankSnapshot> {
-  const {from, to, mappings, unmapped} = scope;
+  const {from, to, mappings, unmapped, insuranceCoverage} = scope;
+  const fetchedAt = new Date(now()).toISOString();
+  function evidenceFor(row:IncentiveBankRow):Partial<IncentiveBankRow> {
+    const insuranceMonth = clobeInsuranceCoverageMonth(row);
+    const covered = insuranceMonth && insuranceCoverage?.months.has(insuranceMonth);
+    const proof = insuranceCoverage?.sign(periodId,{id:row.id,insuranceMonth,fetchedAt});
+    return {
+      ...(insuranceMonth ? {insuranceMonth} : {}),
+      ...(covered ? {coveredInsuranceMonth:insuranceMonth} : {}),
+      ...(proof ? {proof} : {}),
+    };
+  }
   const warnings: string[] = [];
   const rows: IncentiveBankRow[] = [];
   if (unmapped) warnings.push('Clobe에 연결되지 않은 통장이 있습니다. 거래 업로드에서 계좌 연결을 확인해주세요.');
@@ -167,7 +210,7 @@ async function readIncentiveBankPreview(
         return {warnings:[`${mapping.account}: 외화 통장은 거래의 원화 금액을 확인할 수 없습니다.`]};
       }
       try {
-        const preview = await readAccount(session, mapping, {from, to}, company.scraping, signal, now);
+        const preview = await readAccount(session, mapping, {from, to}, company.scraping, signal, now, evidenceFor);
         const collected = company.scraping.lastCollectedAt?.slice(0, 10);
         const current = company.scraping.status === 'SUCCESS' && !company.scraping.error && collected && collected >= to;
         return {...preview, warnings:[
@@ -193,7 +236,7 @@ async function readIncentiveBankPreview(
     }
   }
   rows.sort((a,b) => b.date.localeCompare(a.date) || b.time.localeCompare(a.time) || a.id.localeCompare(b.id));
-  return {periodId, from, to, fetchedAt:new Date(now()).toISOString(), rows, complete:warnings.length === 0, warnings:[...new Set(warnings)]};
+  return {periodId, from, to, fetchedAt, rows, complete:warnings.length === 0, warnings:[...new Set(warnings)]};
 }
 
 export function incentiveBankTransactionsHandler(dependencies: Dependencies) {

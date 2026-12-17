@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {IncentiveBankError, incentiveBankTransactionsHandler, type IncentiveBankMapping} from '../lib/clobe/incentive-bank-source';
+import {
+  clobeInsuranceCoverageMonth, IncentiveBankError, incentiveBankTransactionsHandler,
+  signIncentiveBankEvidence, verifyIncentiveBankEvidence, type IncentiveBankMapping,
+} from '../lib/clobe/incentive-bank-source';
 import type {ClobeReadSession} from '../lib/clobe/mcp';
-import type {IncentiveBankSnapshot} from '../lib/finance/incentive-bank-review';
+import {insuranceAdvanceId, validateIncentiveBankSave, type IncentiveBankEvidence, type IncentiveBankSnapshot} from '../lib/finance/incentive-bank-review';
+import type {IncentivePeriod, IncentiveRow} from '../lib/finance/incentive-settlement';
 
 const origin = 'https://finance.example';
 const now = () => Date.parse('2026-12-08T16:00:00Z');
@@ -26,7 +30,11 @@ const page = (content:ReturnType<typeof providerRow>[], totalElements:number|nul
 });
 function fake(
   readPage: (input:Record<string,unknown>) => unknown,
-  options:{accounts?:ReturnType<typeof account>[]; collected?:string; failed?:boolean; unmapped?:boolean; mappings?:IncentiveBankMapping[]} = {},
+  options:{
+    accounts?:ReturnType<typeof account>[]; collected?:string; failed?:boolean; unmapped?:boolean;
+    mappings?:IncentiveBankMapping[];from?:string;to?:string;clock?:()=>number;
+    insuranceCoverage?:{months:Set<string>;sign:(periodId:string,evidence:Omit<IncentiveBankEvidence,'signature'>)=>string};
+  } = {},
 ) {
   const calls: {tool:string; input?:Record<string,unknown>}[] = [];
   const authorized: string[] = [];
@@ -50,11 +58,11 @@ function fake(
     async close(){closeCount++;},
   };
   const handler = incentiveBankTransactionsHandler({
-    getOrigin:() => origin, now,
+    getOrigin:() => origin, now:options.clock??now,
     async authorize(periodId) {
       authorized.push(periodId);
-      return {from:'2026-10-01',to:'2026-12-31',mappings:options.mappings ?? [main],
-        unmapped:options.unmapped ?? false, openSession:async () => session};
+      return {from:options.from??'2026-10-01',to:options.to??'2026-12-31',mappings:options.mappings ?? [main],
+        unmapped:options.unmapped ?? false, insuranceCoverage:options.insuranceCoverage, openSession:async () => session};
     },
   });
   return {handler,calls,authorized,closed:() => closeCount};
@@ -90,6 +98,89 @@ test('정산 기간 전체를 서울 기준 현재일까지 읽고 입금·출�
   ]);
   assert.equal(JSON.stringify(preview).includes('5671234'),false);
   assert.equal(closed(),1);
+});
+
+const bankProofKey=Buffer.alloc(32,7);
+const bankProofScope={ownerId:'synthetic-owner',userId:'synthetic-user',periodId:'synthetic-following-contract'};
+const bankProofClock=Date.parse('2028-01-20T05:00:00.000Z');
+
+test('4대보험 귀속월은 입출금 원문의 기관과 유효한 귀속월이 함께 확인돼야 나온다',()=>{
+  for(const type of ['국민건강','국민연금','고용보험','산재보험']){
+    const description=`국민건강보험공단 · ${type}2712`;
+    assert.equal(clobeInsuranceCoverageMonth({direction:'out',description}),'2027-12');
+    assert.equal(clobeInsuranceCoverageMonth({direction:'in',description}),undefined);
+  }
+  for(const description of [
+    '국민건강보험공단 · 국민건강','국민건강보험공단 · 국민연금2713','국민건강보험공단 · 고용보험2712 환급',
+    '국민건강보험공단 · 원천세2712','다른 회사 · 산재보험2712','국민건강보험공단 · 보험료2712',
+  ]){
+    assert.equal(clobeInsuranceCoverageMonth({direction:'out',description}),undefined);
+  }
+});
+
+test('다음 계약의 은행 조회는 일치하는 보험료를 기반영으로 표시하고 거래별 증거를 보존한다',async()=>{
+  const row=(id:number,type:string)=>({...providerRow(id,41,false,'2028-01-12'),
+    transactionName:'국민건강보험공단',transactionDescription:type});
+  const {handler}=fake(()=>page([row(591,'국민건강2712'),row(592,'국민연금2712'),row(593,'고용보험2801')],3),{
+    from:'2028-01-01',to:'2028-03-31',clock:()=>bankProofClock,collected:'2028-01-20T13:50:00+09:00',
+    insuranceCoverage:{months:new Set(['2027-12']),sign:(periodId,evidence)=>signIncentiveBankEvidence({...bankProofScope,periodId},evidence,bankProofKey)},
+  });
+  const response=await handler(request({periodId:bankProofScope.periodId}));
+  assert.equal(response.status,200);
+  const preview=await snapshot(response);
+  assert.deepEqual(preview.rows.map(row=>[row.insuranceMonth,row.coveredInsuranceMonth]),
+    [['2027-12','2027-12'],['2027-12','2027-12'],['2028-01',undefined]]);
+  for(const row of preview.rows){
+    assert.ok(row.proof);
+    assert.ok(verifyIncentiveBankEvidence(bankProofScope,{
+      id:row.id,insuranceMonth:row.insuranceMonth,fetchedAt:preview.fetchedAt,signature:row.proof,
+    },bankProofClock,bankProofKey));
+    assert.equal(row.amount,900);
+  }
+});
+
+test('은행 확인 증거는 사용자·정산 기간·거래·귀속월·발급 시각에 묶인다',()=>{
+  const input={id:`clobe-bank:${main.accountId}:591`,insuranceMonth:'2027-12',fetchedAt:new Date(bankProofClock).toISOString()};
+  const evidence={...input,signature:signIncentiveBankEvidence(bankProofScope,input,bankProofKey)};
+  assert.equal(verifyIncentiveBankEvidence(bankProofScope,evidence,bankProofClock,bankProofKey),true);
+  for(const scope of [
+    {...bankProofScope,userId:'another-user'},
+    {...bankProofScope,ownerId:'another-owner'},
+    {...bankProofScope,periodId:'another-period'},
+  ])assert.equal(verifyIncentiveBankEvidence(scope,evidence,bankProofClock,bankProofKey),false);
+  for(const invalid of [
+    {...evidence,id:`clobe-bank:${main.accountId}:592`},
+    {...evidence,insuranceMonth:undefined},
+    {...evidence,insuranceMonth:'2028-01'},
+    {...evidence,fetchedAt:new Date(bankProofClock-1).toISOString()},
+    {...evidence,signature:'00'},
+  ])assert.equal(verifyIncentiveBankEvidence(bankProofScope,invalid,bankProofClock,bankProofKey),false);
+  assert.equal(verifyIncentiveBankEvidence(bankProofScope,evidence,bankProofClock+7200001,bankProofKey),false);
+  assert.equal(verifyIncentiveBankEvidence(bankProofScope,evidence,bankProofClock-1,bankProofKey),false);
+});
+
+test('유효한 은행 조회 뒤 다른 내역을 저장해도 증거를 재사용하면서 이미 반영한 귀속월은 최신 자료로 다시 검사한다',()=>{
+  const bankRow:IncentiveRow={id:'booked-january',from:'2028-01-01',to:'2028-01-20',revenue:'0',eligibleCosts:0,
+    status:'draft',source:'합성',note:'합성',adjustments:[]};
+  const contract:IncentivePeriod={id:bankProofScope.periodId,label:'합성',from:'2028-01-01',to:'2028-03-31',
+    paymentDueDate:'2028-04-01',basisBps:1000,teamBps:0,people:[{id:'example',label:'합성',personalBps:1000}],rows:[bankRow]};
+  const originalAdvance:IncentivePeriod={...contract,id:'previous-period',from:'2027-10-01',to:'2027-12-31',
+    rows:[{...bankRow,id:'earlier-month',from:'2027-10-01',to:'2027-10-31',
+      adjustments:[{id:insuranceAdvanceId('2027-10'),kind:'cost',amount:1200,note:'10월 합성 비용'}]}]};
+  const priorWithDesignation:IncentivePeriod={...originalAdvance,rows:[
+    ...originalAdvance.rows,
+    {...bankRow,id:'covered-month',from:'2027-12-01',to:'2027-12-16',
+      adjustments:[{id:insuranceAdvanceId('2027-12'),kind:'cost',amount:1215,note:'12월 합성 비용'}]},
+  ]};
+  const input={id:`clobe-bank:${main.accountId}:591`,insuranceMonth:'2027-12',fetchedAt:new Date(bankProofClock).toISOString()};
+  const evidence={...input,signature:signIncentiveBankEvidence(bankProofScope,input,bankProofKey)};
+  const otherSave={id:'manual-cost',kind:'cost',amount:850,note:'다른 비용 저장'} as const;
+  const latestBankRow={...bankRow,adjustments:[otherSave]};
+  const latestContract={...contract,rows:[latestBankRow]};
+  const updatedRows:IncentiveRow[]=[{...latestBankRow,adjustments:[otherSave,{id:input.id,kind:'cost',amount:390,note:'은행 납부'}]}];
+  const verify=(proof:IncentiveBankEvidence)=>verifyIncentiveBankEvidence(bankProofScope,proof,bankProofClock+30000,bankProofKey);
+  validateIncentiveBankSave([originalAdvance,latestContract],contract.id,updatedRows,evidence,verify);
+  assert.throws(()=>validateIncentiveBankSave([priorWithDesignation,latestContract],contract.id,updatedRows,evidence,verify),/이미 정산에 반영/);
 });
 
 test('출처 일치와 작은 고정 입력만 허용해 연결 정보나 날짜를 직접 지정할 수 없다', async () => {

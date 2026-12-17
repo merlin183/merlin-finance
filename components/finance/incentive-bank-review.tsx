@@ -4,7 +4,7 @@ import {useEffect,useMemo,useRef,useState,type FormEvent} from 'react';
 import {ChevronLeft,ChevronRight,RefreshCw,Search} from 'lucide-react';
 import {Button} from '@/components/ui/button';
 import {Dialog,DialogContent,DialogDescription,DialogHeader,DialogTitle} from '@/components/ui/dialog';
-import {applyIncentiveBankReview,findIncentiveBankAdjustment,type IncentiveBankEdit,type IncentiveBankRow,type IncentiveBankSnapshot} from '@/lib/finance/incentive-bank-review';
+import {applyIncentiveBankReview,findIncentiveBankAdjustment,recognizedInsuranceAdvanceMonths,type IncentiveBankEdit,type IncentiveBankEvidence,type IncentiveBankRow,type IncentiveBankSnapshot} from '@/lib/finance/incentive-bank-review';
 import type {IncentivePeriod,IncentiveRow} from '@/lib/finance/incentive-settlement';
 import {Panel} from './common';
 import {FinancialInput,FinancialText,FinancialTextarea,FinancialValue,useFinancialVisibility} from './financial-visibility';
@@ -14,7 +14,8 @@ const won=(amount:number)=>Math.trunc(amount).toLocaleString('ko-KR');
 const directionLabel=(direction:IncentiveBankRow['direction'])=>direction==='in'?'입금':'출금';
 const recognitionLabel=(kind:IncentiveBankEdit['kind'])=>kind==='revenue'?'매출':'비용';
 const sourceAmount=(row:IncentiveBankRow)=>`${row.direction==='in'?'+':'−'}${won(row.amount)}원`;
-type BankEditSession={row:IncentiveBankRow;period:IncentivePeriod;version:number};
+type BankEditSession={row:IncentiveBankRow;period:IncentivePeriod;version:number;fetchedAt?:string};
+type SaveBankAdjustment=(version:number,rows:IncentiveRow[],evidence?:IncentiveBankEvidence)=>Promise<void>;
 type DirectionFilter='all'|'in'|'out';
 
 function rowKey(row:IncentiveBankRow){return `${row.date}T${row.time}`;}
@@ -28,6 +29,7 @@ export function IncentiveBankTable({rows,period,onSelect}:{rows:IncentiveBankRow
    </tr></thead>
    <tbody>{rows.map(row=>{
     const selected=findIncentiveBankAdjustment(period,row.id)?.adjustment;
+    const covered=row.direction==='out'?row.coveredInsuranceMonth:undefined;
     return <tr key={row.id}>
      <th scope="row"><time dateTime={rowKey(row)}>{row.date}</time><small>{row.time}</small></th>
      <td className="incentive-bank-description">
@@ -36,17 +38,19 @@ export function IncentiveBankTable({rows,period,onSelect}:{rows:IncentiveBankRow
      </td>
      <td><span className="incentive-bank-direction" data-direction={row.direction}>{directionLabel(row.direction)}</span></td>
      <td><strong><FinancialValue value={sourceAmount(row)}/></strong></td>
-     <td>{selected?<><span className="incentive-bank-selected">{recognitionLabel(selected.kind)}</span><small><FinancialValue value={`${won(selected.amount)}원`}/></small></>:<span className="incentive-bank-unselected">미반영</span>}</td>
-     <td><Button type="button" size="xs" variant="outline" disabled={!amountsVisible} onClick={()=>onSelect(row)}>{selected?'수정':'선택'}</Button></td>
+     <td>{covered?<><span className="incentive-bank-selected">기반영</span><small>{covered} 귀속 4대보험</small>
+      {selected&&<small>기존 반영 확인</small>}
+     </>:selected?<><span className="incentive-bank-selected">{recognitionLabel(selected.kind)}</span><small><FinancialValue value={`${won(selected.amount)}원`}/></small></>:<span className="incentive-bank-unselected">미반영</span>}</td>
+     <td><Button type="button" size="xs" variant="outline" disabled={!amountsVisible||!!covered&&!selected} onClick={()=>onSelect(row)}>{selected?'수정':'선택'}</Button></td>
     </tr>;
    })}</tbody>
   </table>
  </div>;
 }
 
-export function IncentiveBankEditor({editing,onClose,onSave}:{editing:BankEditSession;onClose:()=>void;onSave:(version:number,rows:IncentiveRow[])=>Promise<void>}){
+export function IncentiveBankEditor({editing,onClose,onSave}:{editing:BankEditSession;onClose:()=>void;onSave:SaveBankAdjustment}){
  const {amountsVisible}=useFinancialVisibility();
- const {row,period,version}=editing;
+ const {row,period,version,fetchedAt}=editing;
  const selected=findIncentiveBankAdjustment(period,row.id)?.adjustment;
  const kind=selected?.kind??(row.direction==='in'?'revenue':'cost');
  const initialAmount=selected?String(selected.amount):kind==='cost'?String(Math.trunc(row.amount)):'';
@@ -54,13 +58,15 @@ export function IncentiveBankEditor({editing,onClose,onSave}:{editing:BankEditSe
  const [saving,setSaving]=useState(false),[error,setError]=useState('');
  const busy=useRef(false),alive=useRef(true);
  useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
- const valid=/^[1-9]\d{0,12}$/.test(amount.trim())&&note.trim().length>0;
+ const blocked=kind==='cost'&&!!row.coveredInsuranceMonth;
+ const valid=!blocked&&/^[1-9]\d{0,12}$/.test(amount.trim())&&note.trim().length>0;
  async function save(remove:boolean){
   if(!amountsVisible||busy.current||(!remove&&!valid))return;
   busy.current=true;setSaving(true);setError('');
   try{
    const rows=applyIncentiveBankReview(period,row,remove?null:{kind,amount:Number(amount.trim()),note:note.trim()});
-   await onSave(version,rows);
+   const bankEvidence=!remove&&row.proof&&fetchedAt?{id:row.id,insuranceMonth:row.insuranceMonth,fetchedAt,signature:row.proof}:undefined;
+   await onSave(version,rows,bankEvidence);
    if(alive.current)onClose();
   }catch(cause){
    if(alive.current)setError(cause instanceof Error?cause.message:'정산 반영을 저장하지 못했습니다.');
@@ -80,8 +86,9 @@ export function IncentiveBankEditor({editing,onClose,onSave}:{editing:BankEditSe
     <div><dt><time dateTime={rowKey(row)}>{row.date} {row.time}</time></dt><dd><FinancialValue value={row.account}/></dd></div>
     <div><dt>{directionLabel(row.direction)} 내역</dt><dd><FinancialValue value={row.description||'내용 없음'}/></dd></div>
    </dl>
+   {blocked&&<p className="incentive-editor-help" role="status">{row.coveredInsuranceMonth} 귀속 4대보험은 납부 전 반영했습니다.</p>}
    <form onSubmit={submit}>
-    <fieldset disabled={saving}>
+    <fieldset disabled={saving||blocked}>
      <label>{kind==='revenue'?'인정 매출 · 부가세 제외':'인정 비용 · 원'}
       <FinancialInput inputMode="numeric" value={amount} onChange={event=>setAmount(event.target.value)}/>
      </label>
@@ -101,7 +108,7 @@ export function IncentiveBankEditor({editing,onClose,onSave}:{editing:BankEditSe
  </Dialog>;
 }
 
-export function IncentiveBankReview({period,version,onSave,onAccessDenied}:{period:IncentivePeriod;version:number;onSave:(version:number,rows:IncentiveRow[])=>Promise<void>;onAccessDenied:(status:number)=>void}){
+export function IncentiveBankReview({period,periods,version,onSave,onAccessDenied}:{period:IncentivePeriod;periods:readonly IncentivePeriod[];version:number;onSave:SaveBankAdjustment;onAccessDenied:(status:number)=>void}){
  const {amountsVisible}=useFinancialVisibility();
  const [snapshot,setSnapshot]=useState<IncentiveBankSnapshot|null>(null),[syncing,setSyncing]=useState(false),[error,setError]=useState('');
  const [editing,setEditing]=useState<BankEditSession|null>(null);
@@ -109,11 +116,13 @@ export function IncentiveBankReview({period,version,onSave,onAccessDenied}:{peri
  const request=useRef<AbortController|null>(null);
  useEffect(()=>()=>request.current?.abort(),[]);
  const activeQuery=amountsVisible?query.trim().normalize('NFKC').toLocaleLowerCase('ko-KR'):'';
+ const coveredInsuranceMonths=useMemo(()=>recognizedInsuranceAdvanceMonths(periods),[periods]);
  const filtered=useMemo(()=>{
   const rows=snapshot?.rows??[];
   return rows.filter(row=>(direction==='all'||row.direction===direction)&&(!activeQuery||
-   [row.date,row.account,row.description,row.category??''].some(text=>text.normalize('NFKC').toLocaleLowerCase('ko-KR').includes(activeQuery))));
- },[snapshot,direction,activeQuery]);
+   [row.date,row.account,row.description,row.category??''].some(text=>text.normalize('NFKC').toLocaleLowerCase('ko-KR').includes(activeQuery))))
+   .map(row=>row.insuranceMonth?{...row,coveredInsuranceMonth:coveredInsuranceMonths.has(row.insuranceMonth)?row.insuranceMonth:undefined}:row);
+ },[snapshot,direction,activeQuery,coveredInsuranceMonths]);
  const pageCount=Math.max(1,Math.ceil(filtered.length/pageSize)),currentPage=Math.min(page,pageCount);
  const visibleRows=filtered.slice((currentPage-1)*pageSize,currentPage*pageSize);
  const selectedCount=period.rows.reduce((count,row)=>count+(row.adjustments??[]).filter(item=>item.id.startsWith('clobe-bank:')).length,0);
@@ -162,7 +171,7 @@ export function IncentiveBankReview({period,version,onSave,onAccessDenied}:{peri
       <option value="all">전체 입출금</option><option value="in">입금</option><option value="out">출금</option>
      </select>
     </div>
-    {visibleRows.length>0?<IncentiveBankTable rows={visibleRows} period={period} onSelect={row=>setEditing({row,period,version})}/>:<p className="incentive-bank-empty">검색 조건에 맞는 거래가 없습니다.</p>}
+    {visibleRows.length>0?<IncentiveBankTable rows={visibleRows} period={period} onSelect={row=>setEditing({row,period,version,fetchedAt:snapshot.fetchedAt})}/>:<p className="incentive-bank-empty">검색 조건에 맞는 거래가 없습니다.</p>}
     {filtered.length>pageSize&&<nav aria-label="은행 거래 페이지" className="incentive-bank-pagination">
      <Button type="button" size="xs" variant="outline" aria-label="이전 페이지" disabled={currentPage===1} onClick={()=>setPage(currentPage-1)}><ChevronLeft size={14} aria-hidden="true"/></Button>
      <span>{currentPage} / {pageCount} 페이지</span>
