@@ -10,7 +10,7 @@ const require=createRequire(import.meta.url),originalLoad=Module._load,previousC
 const unregister=require.extensions['.tsx']?()=>{}:register();
 const shell=({children})=>h('div',null,children);
 const trigger=({children})=>children;
-let views,bank,breakdown,settlement,privacy,visibility;
+let views,bank,breakdown,historyView,settlement,privacy,visibility;
 try{
  require.extensions['.css']=()=>{};
  Module._load=function(name,parent,isMain){
@@ -25,6 +25,7 @@ try{
  views=require('../components/finance/incentive-report.tsx');
  bank=require('../components/finance/incentive-bank-review.tsx');
  breakdown=require('../components/finance/incentive-month-breakdown.tsx');
+ historyView=require('../components/finance/incentive-revision-history.tsx');
  settlement=require('../lib/finance/incentive-settlement.ts');
  privacy=require('../components/finance/financial-visibility.tsx');
  visibility=require('../lib/finance/financial-visibility.ts');
@@ -63,9 +64,11 @@ test('상단 월별 인센티브 표에 월 손익과 대상자별 증감·누�
  const input={...period(),to:'2028-03-31',paymentDueDate:'2028-04-10'};
  input.rows.push({...input.rows[0],id:'source-b',from:'2028-02-01',to:'2028-02-13',revenue:'0',eligibleCosts:100000});
  input.rows.push({...input.rows[0],id:'source-c',from:'2028-03-01',to:'2028-03-15',revenue:'330000',eligibleCosts:0});
- const visible=render(views.IncentivePeriodReport,{period:input});
+ const visible=render(views.IncentivePeriodReport,{period:input,version:23});
  const summary=visible.indexOf('aria-label="월별 인센티브 산출표"');
- assert.ok(summary>visible.indexOf('입력된 자료')&&summary<visible.indexOf('class="incentive-cards"'));
+ assert.ok(summary>visible.indexOf('자료 기준일')&&summary<visible.indexOf('class="incentive-cards"'));
+ assert.match(visible,/자료 기준일 <strong><time dateTime="2028-03-15">2028-03-15/);
+ assert.match(visible,/정산 버전 <strong>23<\/strong>/);
  const monthly=visible.slice(summary,visible.indexOf('</table>',summary));
  const monthHeaders=monthly.slice(0,monthly.indexOf('</thead>'));
  assert.match(monthHeaders,/<th scope="col">구분<\/th>.*2028년 1월.*2028년 2월.*2028년 3월/);
@@ -80,6 +83,41 @@ test('상단 월별 인센티브 표에 월 손익과 대상자별 증감·누�
  const hidden=render(views.IncentivePeriodReport,{period:input},false);
  assert.match(hidden,/월별 인센티브 산출표/);
  assert.doesNotMatch(hidden,/[+-](84|14|100),000|[346]00,000|1,000,000|70,000|incentive-negative/);
+});
+
+test('정산 변경 이력은 KST와 저장 버전을 표시하고 금액이 바뀐 최근 항목을 먼저 펼친다',()=>{
+ const revision=(version,savedAt,before,after,rows)=>({version,savedAt,before,after,rows});
+ const estimate=(personal,team,total,eligibleCosts)=>({revenue:78001,eligibleCosts,profit:78001-eligibleCosts,distributableBase:null,
+  teamPoolAmount:team,totalAllocation:total,people:[{id:'person-a',label:'합성 대상자',personalAmount:personal}],
+ });
+ const before=estimate(15001,25003,40004,43007),after=estimate(19005,28007,47012,39111);
+ const row={id:'row-a',change:'changed',range:{before:{from:'2028-01-01',to:'2028-01-31'},after:{from:'2028-01-01',to:'2028-01-30'}},
+  baseCost:{before:34201,after:30501},evidence:[{field:'note',before:'민감 메모 456,001원',after:'새 계산 근거 989,123원'}],
+  adjustments:[{change:'added',before:null,after:{id:'manual-cost',kind:'cost',amount:17003,note:'합성 반영 메모',classification:null}}],
+ };
+ const history={version:8,period:{id:'synthetic-period',label:'합성 기간'},estimatesBasis:'current-contract',nextBeforeVersion:null,revisions:[
+  revision(8,'2028-01-31T23:46:00Z',after,after,[]),revision(7,'2028-01-31T11:35:00Z',before,after,[row]),
+ ]};
+ const html=render(historyView.IncentiveHistoryList,{history});
+ assert.match(html,/dateTime="2028-01-31T23:46:00Z">2028\. 02\. 01\. 08:46 KST/);
+ const details=html.match(/<details[^>]*>[^]*?<\/details>/g)??[];
+ assert.equal(details.length,2);
+ assert.doesNotMatch(details[0],/<details[^>]+open/);
+ assert.match(details[0],/버전 8 · 변경 0건/);assert.match(details[0],/금액 동일/);
+ assert.match(details[1],/<details[^>]+open=""/);assert.match(details[1],/버전 7 · 변경 1건/);
+ for(const value of ['2028-01-30','이전 귀속 기간','수정 전','수정 후','정산 기간 실적','인정 비용','정산 기간 예상 인센티브','기준 비용','합성 대상자','팀 전체 재원','개인·팀 합계','78,001','43,007','39,111','15,001','19,005','25,003','28,007','40,004','47,012','34,201','30,501','17,003','합성 반영 메모','456,001','989,123'])assert.ok(details[1].includes(value),value);
+ const hidden=render(historyView.IncentiveHistoryList,{history},false);
+ assert.match(hidden,/금액 동일|2028-01-30/);
+ assert.doesNotMatch(hidden,/\b(?:78,001|43,007|39,111|15,001|19,005|25,003|28,007|40,004|47,012|34,201|30,501|17,003|456,001|989,123)\b|합성 반영 메모/);
+});
+
+test('정산 이력 버튼은 조회 전 숫자를 만들지 않고 성공한 빈 목록만 실제 이력 없음으로 표시한다',()=>{
+ const trigger=render(historyView.IncentiveRevisionHistory,{periodId:'synthetic-period',version:7});
+ assert.match(trigger,/변경 이력<\/button>/);
+ assert.doesNotMatch(trigger,/저장된 변경 이력이 없습니다|최근 저장/);
+ const empty=render(historyView.IncentiveHistoryList,{history:{version:7,period:{id:'synthetic-period',label:'합성 기간'},estimatesBasis:'current-contract',revisions:[],nextBeforeVersion:null}});
+ assert.match(empty,/저장된 변경 이력이 없습니다/);
+ assert.doesNotMatch(empty,/최근 저장|금액 동일/);
 });
 
 test('월 매출 상세는 토스와 토스 외 순매출, 원 미만 표시 차이, 미확인 근거를 구분한다',()=>{

@@ -11,6 +11,29 @@ body:has(.incentive-pdf-dialog) [data-slot="dialog-overlay"]{background:var(--ba
 .incentive-draft-label,.incentive-status-draft,.incentive-status-reviewed{display:inline-block;border:1px solid var(--border);border-radius:6px;padding:3px 8px;font-size:11px;color:var(--muted-foreground)}
 .incentive-cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}.incentive-cards section{border:1px solid var(--border);border-radius:12px;padding:18px;background:var(--card)}.incentive-cards h3{font-size:12px;font-weight:500;color:var(--muted-foreground)}.incentive-cards h3>span{color:var(--primary);font-weight:700;margin-right:4px}.incentive-cards strong{display:block;margin:12px 0 5px;font-size:23px;line-height:1.3;font-weight:700;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.incentive-cards strong>small{font-size:12px;font-weight:400;margin-left:4px}.incentive-cards p{font-size:11px;color:var(--muted-foreground)}
 .incentive-coverage{padding:10px 14px;border-left:3px solid var(--border)}.incentive-coverage p+p{margin-top:3px}
+.incentive-coverage-basis{display:flex;gap:4px 16px;flex-wrap:wrap}.incentive-coverage-basis strong{color:var(--foreground);font-variant-numeric:tabular-nums}
+.incentive-history-dialog[data-slot="dialog-content"]{width:min(780px,calc(100% - 24px))}
+.incentive-history-meta{font-size:12px;color:var(--muted-foreground)}
+.incentive-history-list,.incentive-history-changes,.incentive-history-row{display:grid;gap:8px;min-width:0}
+.incentive-history-entry{border:1px solid var(--border);border-radius:8px}
+.incentive-history-entry>summary{display:flex;align-items:center;gap:8px;padding:10px;cursor:pointer;list-style:none;font-size:13px}
+.incentive-history-entry>summary::-webkit-details-marker{display:none}
+.incentive-history-entry>summary:focus-visible{outline:2px solid var(--ring);outline-offset:2px}
+.incentive-history-entry[open]>summary{background:var(--muted)}
+.incentive-history-entry[open]>summary>svg{transform:rotate(90deg)}
+.incentive-history-entry>summary small{display:block;color:var(--muted-foreground);font-size:11px}
+.incentive-history-total{margin-left:auto;text-align:right;font-variant-numeric:tabular-nums}
+.incentive-history-entry>.incentive-history-changes,.incentive-history-row{padding:10px}
+.incentive-history-row{border:1px solid var(--border);border-radius:6px;font-size:12px}
+.incentive-history-row h4,.incentive-history-row h5{font-weight:600}
+.incentive-history-row h4>span{margin-left:4px;color:var(--muted-foreground)}
+.incentive-history-table{overflow-x:auto;font-size:12px}.incentive-history-table table{width:100%;border-collapse:collapse}
+.incentive-history-table th,.incentive-history-table td{padding:5px 8px;border-bottom:1px solid var(--border);text-align:right;font-variant-numeric:tabular-nums}
+.incentive-history-table th:first-child{text-align:left}.incentive-history-table td{white-space:nowrap}
+.incentive-history-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;padding:5px 0;overflow-wrap:anywhere}
+.incentive-history-pair small{display:block;color:var(--muted-foreground);margin-bottom:3px}
+.incentive-history-pair strong{display:block;font-variant-numeric:tabular-nums}
+.incentive-history-pair p{white-space:pre-wrap}
 .incentive-table-scroll{position:relative;overflow-x:auto}.incentive-table-scroll table{width:100%;border-collapse:collapse;min-width:650px;font-size:13px}.incentive-table-scroll th,.incentive-table-scroll td{padding:13px 14px;border-bottom:1px solid var(--border);text-align:right;vertical-align:top;font-variant-numeric:tabular-nums}.incentive-table-scroll th:first-child,.incentive-table-scroll td:first-child{text-align:left}.incentive-table-scroll thead th{color:var(--muted-foreground);font-size:11px;font-weight:500;background:var(--muted)}.incentive-table-scroll tbody th{font-weight:500}.incentive-table-scroll small{display:block;color:var(--muted-foreground);font-weight:400;margin-top:3px}.incentive-table-scroll .incentive-source-cell{width:30%;min-width:210px;text-align:left}.incentive-source-cell details{margin-top:8px}.incentive-source-cell summary{cursor:pointer;font-size:11px;color:var(--muted-foreground)}.incentive-source-cell p{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;margin-top:7px;line-height:1.65}
 .incentive-team-total{padding-block-start:14px}.incentive-team-total>div{display:flex;justify-content:space-between;gap:16px;align-items:center;font-size:13px}.incentive-team-total strong{font-size:20px;font-variant-numeric:tabular-nums}.incentive-team-total p{font-size:11px;color:var(--muted-foreground);margin-top:7px}
 .incentive-editor{max-width:540px;max-height:90dvh;overflow-y:auto}.incentive-editor fieldset{display:grid;gap:14px;border:0;margin:0;padding:0}.incentive-editor label{display:grid;gap:6px;font-size:12px;font-weight:500}.incentive-editor-dates{display:grid;grid-template-columns:1fr 1fr;gap:12px}.incentive-editor select{height:36px;border:1px solid var(--border);border-radius:6px;padding:0 9px;background:var(--background);font-size:13px}.incentive-editor-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:20px}.incentive-error{color:var(--destructive);font-size:13px;line-height:1.6;margin:8px 0}

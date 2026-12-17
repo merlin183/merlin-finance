@@ -13,6 +13,7 @@ import {Panel,Picker} from './common';
 import {FinancialInput,FinancialText,FinancialTextarea,FinancialValue,useFinancialVisibility} from './financial-visibility';
 import {IncentiveBankReview} from './incentive-bank-review';
 import {IncentivePdfExport} from './incentive-pdf-export';
+import {IncentiveRevisionHistory} from './incentive-revision-history';
 import {formatIncentiveAmount as amount,MonthlyIncentiveAmount,MonthlyIncentiveBreakdownAmount} from './incentive-month-breakdown';
 import './incentive-report.css';
 
@@ -228,7 +229,7 @@ function MonthlyAllocationReport({result,amountsVisible}:{result:IncentiveSettle
  </Panel>;
 }
 
-export function IncentivePeriodReport({period,onEdit,bankReview}:{period:IncentivePeriod;onEdit?:(row?:IncentiveRow,mode?:EditMode)=>void;bankReview?:ReactNode}){
+export function IncentivePeriodReport({period,version,onEdit,bankReview}:{period:IncentivePeriod;version?:number;onEdit?:(row?:IncentiveRow,mode?:EditMode)=>void;bankReview?:ReactNode}){
  const {amountsVisible}=useFinancialVisibility();
  const calculation=useMemo(()=>{try{return {result:calculateIncentiveSettlement(period),error:''};}catch{return {result:null,error:'정산 기간과 입력 자료를 확인해주세요.'};}},[period]);
  const result=calculation.result;
@@ -241,8 +242,11 @@ export function IncentivePeriodReport({period,onEdit,bankReview}:{period:Incenti
    <span className="incentive-draft-label">관리용 산출 · 지급 확정 전</span>
   </div>
   <div className="incentive-coverage" role="status">
+   <p className="incentive-coverage-basis"><span>자료 기준일 <strong>{result.coverage.latestSourceDate?<time dateTime={result.coverage.latestSourceDate}>{result.coverage.latestSourceDate}</time>:'자료 없음'}</strong></span>
+    {version!==undefined&&<span>정산 버전 <strong>{version}</strong></span>}
+   </p>
    {!result.coverage.hasData?<p>입력된 산출 자료가 없습니다. 미등록 금액을 0원으로 계산하지 않습니다.</p>:<>
-    <p>{result.coverage.through?`입력된 자료 ${result.coverage.through}까지`:'기간 일부 자료를 반영했습니다.'}{result.coverage.through&&(result.coverage.complete?' · 기간 전체 입력':' · 일부 기간 입력')}{result.coverage.draftRowIds.length>0&&' · 초안 포함'}</p>
+    <p>{result.coverage.complete?'기간 전체 입력':'일부 기간 입력'}{result.coverage.through&&result.coverage.through!==result.coverage.latestSourceDate&&` · 연속 입력 ${result.coverage.through}까지`}{result.coverage.draftRowIds.length>0&&' · 초안 포함'}</p>
     {result.coverage.reviewedThrough&&<p>자료 검토 {result.coverage.reviewedThrough}까지</p>}
    </>}
    {result.coverage.missingRanges.length>0&&<p>미입력 기간: {result.coverage.missingRanges.map(item=>`${item.from} ~ ${item.to}`).join(' / ')}</p>}
@@ -335,12 +339,13 @@ export function IncentiveReportView(){
   <Panel title={data?`${data.businessName} · 인센티브 정산`:'인센티브 정산'} action={<div className="incentive-toolbar">{period&&data&&<>
    <Picker label="정산 기간" value={period.id} onChange={setPeriodId} options={data.periods.map(item=>({value:item.id,label:item.label}))}/>
    <IncentivePdfExport key={`${period.id}:${data.version}`} businessName={data.businessName} period={period} disabled={loading||!!error}/>
+   <IncentiveRevisionHistory periodId={period.id} version={data.version} disabled={loading||!!error} onAccessDenied={denyAccess}/>
   </>}<Button type="button" variant="outline" size="sm" disabled={loading} onClick={()=>void load()}><RefreshCw size={15} className={loading?'animate-spin':''}/>자료 다시 조회</Button></div>}>
    <div className="incentive-panel-body incentive-intro">
     {loading&&!data?<p role="status">정산 자료를 불러오는 중…</p>:error?<p role="alert" className="incentive-error"><FinancialText value={error}/></p>:!period?<p>{forbidden?'이 자료를 볼 수 있는 계정으로 확인해주세요.':'등록된 정산 기간이 없습니다.'}</p>:<p>계약 기준과 입력 자료를 바탕으로 계산합니다. 급여·인센티브의 지급 승인을 뜻하지 않습니다.</p>}
    </div>
   </Panel>
-  {period&&data&&<IncentivePeriodReport period={period} onEdit={(row,mode)=>setEditing({period,periods:data.periods,version:data.version,row,mode})} bankReview={
+  {period&&data&&<IncentivePeriodReport period={period} version={data.version} onEdit={(row,mode)=>setEditing({period,periods:data.periods,version:data.version,row,mode})} bankReview={
    <IncentiveBankReview key={period.id} period={period} periods={data.periods} version={data.version} onAccessDenied={denyAccess} onSave={async(version,rows,bankEvidence)=>{
     try{acceptBook(await request({version,periodId:period.id,rows,bankEvidence}));}
     catch(cause){
