@@ -163,16 +163,49 @@ export function IncentiveRowEditor({editing,onClose,onSaved,onAccessDenied}:{edi
  </DialogContent></Dialog>;
 }
 
-type MonthlyAllocationAmount=IncentiveSettlementResult['monthlyAllocations'][number]['total'];
+function ReportWon({value}:{value:number|null}){
+ return value===null?'자료 없음':<><FinancialValue value={amount(value)}/>원</>;
+}
 
-function MonthlyAllocationCell({value,amountsVisible}:{value:MonthlyAllocationAmount;amountsVisible:boolean}){
- const decrease=value.change.startsWith('-');
- const sign=!decrease&&value.change!=='0'?'+':'';
+function PersonalPayoutReport({result,teamBps}:{result:IncentiveSettlementResult;teamBps:number}){
+ const {period,people,totals}=result;
+ return <Panel title="개인별 지급 예상액" subtitle={`계약 기간 ${period.from} ~ ${period.to}`}>
+  <div className="incentive-table-scroll incentive-personal-table" role="region" tabIndex={0} aria-label="계약 기간 개인별 지급 예상 인센티브">
+   <table>
+    <thead><tr>
+     <th scope="col">대상</th>
+     <th scope="col">개인 인센티브</th>
+     <th scope="col">월 급여<small>참고</small></th>
+     <th scope="col">계약 비율<small>참고</small></th>
+    </tr></thead>
+    <tbody>{people.map(person=><tr key={person.id}>
+     <th scope="row"><FinancialText value={person.label}/></th>
+     <td><strong><ReportWon value={person.personalAmount}/></strong></td>
+     <td>{person.monthlySalary===undefined?'미등록':<ReportWon value={person.monthlySalary}/>}</td>
+     <td><FinancialValue value={percent(person.personalBps)}/></td>
+    </tr>)}</tbody>
+    <tfoot><tr>
+     <th scope="row">개인 지급 예상 합계</th>
+     <td><strong><ReportWon value={totals.personalTotal}/></strong></td>
+     <td colSpan={2}/>
+    </tr></tfoot>
+   </table>
+  </div>
+  <div className="incentive-panel-body incentive-team-total">
+   <div>
+    <div>팀 전체 재원<small>개인 배분 미정 · 계약 비율 <FinancialValue value={percent(teamBps)}/></small></div>
+    <strong><ReportWon value={totals.teamPoolAmount}/></strong>
+   </div>
+  </div>
+ </Panel>;
+}
+
+function MonthlyAllocationCell({change,amountsVisible}:{change:string;amountsVisible:boolean}){
+ const value=BigInt(change);
  return <td className="incentive-monthly-allocation-amount">
-  <strong className={amountsVisible&&decrease?'incentive-negative':undefined}>
-   <span className="sr-only">증감 </span><FinancialValue value={`${sign}${BigInt(value.change).toLocaleString('ko-KR')}`}/>
+  <strong className={amountsVisible&&value<0?'incentive-negative':undefined}>
+   <FinancialValue value={`${value>0?'+':''}${amount(value)}`}/>
   </strong>
-  <small>누적 <FinancialValue value={BigInt(value.cumulative).toLocaleString('ko-KR')}/></small>
  </td>;
 }
 
@@ -181,8 +214,8 @@ function MonthlyAllocationReport({result,amountsVisible}:{result:IncentiveSettle
  if(!months.length)return null;
  const sourceRows=new Map(result.rows.map(row=>[row.id,row]));
  const rowsByMonth=new Map(months.map(month=>[month.month,month.rowIds.flatMap(id=>sourceRows.get(id)??[])]));
- return <Panel title="월별 인센티브" subtitle="단위 원 · 인센티브는 위에 증감, 아래에 누적액 표시">
-  <div className="incentive-table-scroll incentive-allocation-table" role="region" tabIndex={0} aria-label="월별 인센티브 산출표">
+ return <Panel title="월별 인센티브 증감" subtitle="단위 원 · 개인별 월 증감의 합이 계약 기간 지급 예상액입니다.">
+  <div className="incentive-table-scroll incentive-allocation-table" role="region" tabIndex={0} aria-label="월별 손익과 개인 인센티브 증감 비교">
    <table>
     <thead><tr>
      <th scope="col">구분</th>
@@ -215,14 +248,11 @@ function MonthlyAllocationReport({result,amountsVisible}:{result:IncentiveSettle
     <tbody>
      {result.people.map((person,index)=><tr key={person.id}>
       <th scope="row"><FinancialText value={person.label}/></th>
-      {months.map(month=><MonthlyAllocationCell key={month.month} value={month.personal[index]} amountsVisible={amountsVisible}/>)}
+      {months.map(month=><MonthlyAllocationCell key={month.month} change={month.personal[index].change} amountsVisible={amountsVisible}/>)}
      </tr>)}
-     <tr><th scope="row">팀 전체 재원</th>
-      {months.map(month=><MonthlyAllocationCell key={month.month} value={month.team} amountsVisible={amountsVisible}/>)}
-     </tr>
     </tbody>
-    <tfoot><tr><th scope="row">합계</th>
-     {months.map(month=><MonthlyAllocationCell key={month.month} value={month.total} amountsVisible={amountsVisible}/>)}
+    <tfoot><tr><th scope="row">팀 재원 증감</th>
+     {months.map(month=><MonthlyAllocationCell key={month.month} change={month.team.change} amountsVisible={amountsVisible}/>)}
     </tr></tfoot>
    </table>
   </div>
@@ -251,6 +281,7 @@ export function IncentivePeriodReport({period,version,onEdit,bankReview}:{period
    </>}
    {result.coverage.missingRanges.length>0&&<p>미입력 기간: {result.coverage.missingRanges.map(item=>`${item.from} ~ ${item.to}`).join(' / ')}</p>}
   </div>
+  <PersonalPayoutReport result={result} teamBps={period.teamBps}/>
   <MonthlyAllocationReport result={result} amountsVisible={amountsVisible}/>
   <div className="incentive-cards">
    {cards.map(card=><section key={card.key}>
@@ -259,25 +290,6 @@ export function IncentivePeriodReport({period,version,onEdit,bankReview}:{period
     <p>{card.note??<>양수 이익 × <FinancialValue value={percent(period.basisBps)}/></>}</p>
    </section>)}
   </div>
-  <Panel title="개인별 산출" subtitle="월 급여 기준과 개인 인센티브를 구분합니다.">
-   <div className="incentive-table-scroll" role="region" tabIndex={0} aria-label="개인별 인센티브 산출표">
-    <table>
-     <thead><tr><th scope="col">대상</th><th scope="col">월 급여 기준</th><th scope="col">개인 비율</th><th scope="col">개인 인센티브</th><th scope="col">팀 배분</th></tr></thead>
-     <tbody>{result.people.map(person=><tr key={person.id}>
-      <th scope="row"><FinancialText value={person.label}/></th>
-      <td><FinancialValue value={person.monthlySalary===undefined?'미등록':amount(person.monthlySalary)}/></td>
-      <td><FinancialValue value={percent(person.personalBps)}/></td>
-      <td><FinancialValue value={amount(person.personalAmount)}/></td>
-      <td>{person.teamAmount===null?'미정':<FinancialValue value={amount(person.teamAmount)}/>}</td>
-     </tr>)}</tbody>
-    </table>
-   </div>
-   <div className="incentive-panel-body incentive-team-total">
-    <div><span>팀 전체 재원 · P × <FinancialValue value={percent(period.teamBps)}/></span><strong><FinancialValue value={amount(result.totals.teamPoolAmount)}/>{result.totals.teamPoolAmount!==null&&'원'}</strong></div>
-    <div><span>개인 인센티브 + 팀 재원 합계</span><strong><FinancialValue value={amount(result.totals.totalAllocation)}/>{result.totals.totalAllocation!==null&&'원'}</strong></div>
-    <p>개인별 팀 배분은 승인된 내역이 없으면 미정으로 표시합니다.</p>
-   </div>
-  </Panel>
   <Panel title="월별 산출 내역" action={onEdit?<Button type="button" size="sm" disabled={!amountsVisible} onClick={()=>onEdit()}><Plus size={15}/>월별 내역 추가</Button>:undefined}>
    <div className="incentive-table-scroll incentive-monthly-table" role="region" tabIndex={0} aria-label="월별 정산 근거 내역">
     <table>

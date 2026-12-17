@@ -42,7 +42,7 @@ function render(Component,props,visible=true){
  return renderToStaticMarkup(h(privacy.FinancialVisibilityContext.Provider,{value},h(Component,props)));
 }
 
-test('정산 화면은 귀속 매출과 비용·Q·P, 개인 재원과 미정 팀 배분을 구분한다',()=>{
+test('정산 화면은 귀속 매출과 비용·Q·P, 개인 지급 예상액과 미정 팀 재원을 구분한다',()=>{
  const input=period(),before=JSON.stringify(input),html=render(views.IncentivePeriodReport,{period:input});
  for(const text of ['귀속 매출','인정 비용','차감 후 이익','배분 기준액','1,000,000','400,000','600,000','420,000','42,000','123,456','미정','초안 포함','미입력 기간: 2028-02-01 ~ 2028-02-29'])assert.ok(html.includes(text),text);
  assert.doesNotMatch(html,/>1,100,000</);
@@ -57,19 +57,32 @@ test('미등록 기간은 자료 없음으로 표시하며 0원 이익이나 확
  assert.ok((html.match(/자료 없음/g)||[]).length>=6);
  assert.match(html,/등록된 내역이 없습니다/);
  assert.match(html,/미정/);
+ assert.match(html,/<th scope="row">개인 지급 예상 합계<\/th><td><strong>자료 없음<\/strong>/);
+ assert.doesNotMatch(html,/월별 인센티브 증감/);
  assert.doesNotMatch(html,/>0<\/strong>|>0원</);
 });
 
-test('상단 월별 인센티브 표에 월 손익과 대상자별 증감·누적을 비교하며 숨김 상태에서 적자 부호와 색도 가린다',()=>{
- const input={...period(),to:'2028-03-31',paymentDueDate:'2028-04-10'};
+test('개인별 지급 예상액을 먼저 표시하고 월별 증감을 합하면 같은 개인 인센티브가 된다',()=>{
+ const input={...period(),to:'2028-03-31',paymentDueDate:'2028-04-10',teamBps:1500};
  input.rows.push({...input.rows[0],id:'source-b',from:'2028-02-01',to:'2028-02-13',revenue:'0',eligibleCosts:100000});
  input.rows.push({...input.rows[0],id:'source-c',from:'2028-03-01',to:'2028-03-15',revenue:'330000',eligibleCosts:0});
  const visible=render(views.IncentivePeriodReport,{period:input,version:23});
- const summary=visible.indexOf('aria-label="월별 인센티브 산출표"');
- assert.ok(summary>visible.indexOf('자료 기준일')&&summary<visible.indexOf('class="incentive-cards"'));
+ const payoutStart=visible.indexOf('<h2>개인별 지급 예상액</h2>');
+ const summary=visible.indexOf('<h2>월별 인센티브 증감</h2>');
+ assert.ok(payoutStart>visible.indexOf('자료 기준일')&&payoutStart<summary&&summary<visible.indexOf('class="incentive-cards"'));
  assert.match(visible,/자료 기준일 <strong><time dateTime="2028-03-15">2028-03-15/);
  assert.match(visible,/정산 버전 <strong>23<\/strong>/);
+ const payout=visible.slice(payoutStart,summary);
+ assert.match(payout,/계약 기간 2028-01-01 ~ 2028-03-31/);
+ assert.match(payout,/개인 인센티브<\/th><th scope="col">월 급여<small>참고<\/small><\/th><th scope="col">계약 비율<small>참고/);
+ assert.match(payout,/<th scope="row">합성 구성원 A<\/th><td><strong>56,000원<\/strong><\/td><td>123,456원<\/td>/);
+ assert.match(payout,/<th scope="row">합성 구성원 B<\/th><td><strong>0원<\/strong><\/td><td>미등록<\/td>/);
+ assert.match(payout,/<th scope="row">개인 지급 예상 합계<\/th><td><strong>56,000원<\/strong>/);
+ assert.match(payout,/팀 전체 재원<small>개인 배분 미정.*84,000원/);
+ assert.doesNotMatch(payout,/140,000|개인 인센티브 \+ 팀 재원 합계/);
  const monthly=visible.slice(summary,visible.indexOf('</table>',summary));
+ assert.match(monthly,/개인별 월 증감의 합이 계약 기간 지급 예상액/);
+ assert.match(monthly,/aria-label="월별 손익과 개인 인센티브 증감 비교"/);
  const monthHeaders=monthly.slice(0,monthly.indexOf('</thead>'));
  assert.match(monthHeaders,/<th scope="col">구분<\/th>.*2028년 1월.*2028년 2월.*2028년 3월/);
  const financials=monthly.slice(monthly.indexOf('class="incentive-monthly-financials"'),monthly.indexOf('</tbody>'));
@@ -78,11 +91,19 @@ test('상단 월별 인센티브 표에 월 손익과 대상자별 증감·누�
  assert.match(financials,/<button[^>]*incentive-monthly-breakdown-trigger[^>]*>.*2028년 1월 매출 .*1,000,000.*내역 보기/);
  assert.match(financials,/<button[^>]*incentive-monthly-breakdown-trigger[^>]*>.*2028년 2월 인정 비용 .*100,000.*내역 보기/);
  assert.match(financials,/차감 후 이익<\/th>.*600,000.*<td class="incentive-negative">.*-100,000/);
- assert.match(monthly,/<th scope="row">.*?합성 구성원 A/);
- for(const value of ['2028-02-13','팀 전체 재원','+84,000','-14,000','70,000','누적','incentive-negative'])assert.ok(monthly.includes(value),value);
+ const personalMonth=(monthly.match(/<tr><th scope="row">합성 구성원 A<\/th>.*?<\/tr>/)||[])[0];
+ assert.ok(personalMonth);
+ const changes=[...personalMonth.matchAll(/<strong(?:[^>]*)>([+-]?[\d,]+)<\/strong>/g)].map(match=>Number(match[1].replaceAll(',','')));
+ assert.deepEqual(changes,[42000,-7000,21000]);
+ assert.equal(changes.reduce((sum,change)=>sum+change,0),settlement.calculateIncentiveSettlement(input).people[0].personalAmount);
+ assert.match(personalMonth,/<strong class="incentive-negative">-7,000<\/strong>/);
+ assert.match(monthly,/2028-02-13/);
+ assert.match(monthly,/<tfoot><tr><th scope="row">팀 재원 증감<\/th>.*\+63,000.*-10,500.*\+31,500/);
+ assert.doesNotMatch(monthly,/누적|팀 전체 재원|합계|56,000/);
  const hidden=render(views.IncentivePeriodReport,{period:input},false);
- assert.match(hidden,/월별 인센티브 산출표/);
- assert.doesNotMatch(hidden,/[+-](84|14|100),000|[346]00,000|1,000,000|70,000|incentive-negative/);
+ assert.match(hidden,/개인별 지급 예상액/);
+ assert.match(hidden,/월별 인센티브 증감/);
+ assert.doesNotMatch(hidden,/[+-](42|7|21|63|100),000|[+-](10|31),500|[346]00,000|1,000,000|123,456|56,000|84,000|10%|incentive-negative/);
 });
 
 test('정산 변경 이력은 KST와 저장 버전을 표시하고 금액이 바뀐 최근 항목을 먼저 펼친다',()=>{
