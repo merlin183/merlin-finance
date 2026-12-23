@@ -38,9 +38,10 @@ test('미러 원본의 취소 표시는 합계에서 제외하고 snapshot 없�
  assert.equal(buildIntercompanyRegister({baseline,entries:[entry()]},[]).pairs[0].aToB,600);
  assert.ok(intercompanyRegisterSchema.safeParse({baseline,entries:[entry()]}).success);
 });
-test('스냅샷 입력은 ID·연결의 중복과 음수 기준·불완전 날짜·자동 표시 범위 수입을 거부한다',()=>{
+test('스냅샷은 70행 이후도 허용하고 ID·연결 중복, 헤더 행과 잘못된 범위를 거부한다',()=>{
  const state=snapshot();const {revision:_revision,synced_at:_syncedAt,...input}=state;void _revision;void _syncedAt;
  assert.ok(intercompanySheetSnapshotInputSchema.safeParse(input).success);
- const patches=[{historical_base_pairs:[{...input.historical_base_pairs[0],a_to_b:-1}]},{rows:[...input.rows,input.rows[0]]},{rows:[{...input.rows[0],date:'2020-02-30'}]},{rows:[{...input.rows[0],source_row:73}]},{rows:[input.rows[1],{...input.rows[1],id:'another'}]},{rows:[input.rows[0],{...input.rows[0],id:'different-id'}]},{mirrored_max_row:7},{mirrored_max_row:10001},{through_date:'2999-01-01'}];
+ for(const source_row of [71,82,172])assert.ok(intercompanySheetSnapshotInputSchema.safeParse({...input,rows:[{...input.rows[0],source_row}]}).success);
+ const patches=[{historical_base_pairs:[{...input.historical_base_pairs[0],a_to_b:-1}]},{rows:[...input.rows,input.rows[0]]},{rows:[{...input.rows[0],date:'2020-02-30'}]},{rows:[{...input.rows[0],source_row:47}]},{rows:[{...input.rows[0],source_row:10001}]},{rows:[input.rows[1],{...input.rows[1],id:'another'}]},{rows:[input.rows[0],{...input.rows[0],id:'different-id'}]},{mirrored_max_row:7},{mirrored_max_row:10001},{through_date:'2999-01-01'}];
  for(const patch of patches){assert.equal(intercompanySheetSnapshotInputSchema.safeParse({...input,...patch}).success,false);assert.equal(intercompanyRegisterSchema.safeParse({baseline,entries:[],sheet_sync:{...state,...patch}}).success,false);}
 });

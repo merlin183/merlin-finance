@@ -55,7 +55,8 @@ export function intercompanySheetSyncHandlers(deps:Dependencies){
    if(plan.sourceUpdates.length){await renew();raw=await deps.reconcileSource(baseline,raw,plan.sourceUpdates);source=parseIntercompanySheetSource(raw,baseline);plan=planIntercompanySheetSync(register,source,raw,{reconciledRows});}
    await renew();
    raw=await deps.normalizeFormulas(baseline,raw,source,new Set([...register.entries.map(e=>e.id),...source.mirrorRows.map(r=>r.id)]));
-   source=parseIntercompanySheetSource(raw,baseline);plan=planIntercompanySheetSync(register,source,raw,{reconciledRows});
+   source=parseIntercompanySheetSource(raw,baseline);plan=planIntercompanySheetSync(register,source,raw,{reconciledRows,verifyTotals:true});
+   if(source.identifierWrites.length||plan.sourceUpdates.length)throw new IntercompanySyncConflict('시트 연동ID 또는 변경 내역이 저장되지 않았습니다. 원본을 확인한 뒤 다시 동기화해주세요.');
    const finalRead=await deps.readSource(baseline);
    if(finalRead.fingerprint!==raw.fingerprint)throw new IntercompanySyncConflict('반영 직전 시트가 다시 수정됐습니다. 최신 원본으로 다시 눌러주세요.');
    await renew();

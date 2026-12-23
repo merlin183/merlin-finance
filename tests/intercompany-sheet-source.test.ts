@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {parseIntercompanySheetSource,intercompanySourceDedupFormula,type IntercompanySheetRaw} from '../lib/finance/intercompany-sheet-source';
+import {parseIntercompanySheetSource,intercompanySourceDedupFormula,intercompanyManualEnd,intercompanyManualSum,type IntercompanySheetRaw} from '../lib/finance/intercompany-sheet-source';
 import type {IntercompanyBaseline} from '../lib/finance/intercompany-register';
 
 const mirror='가상 기록 탭';
@@ -17,6 +17,7 @@ function fixture():IntercompanySheetRaw{
  values[8]=['가상 A','가상 B',105,20,85,'','합성 근거'];
  values[46]=['기재일','보낸 사업자','받은 사업자','반영 금액','반영 위치','근거','비고'];
  values[47]=['10/12','가상 A','가상 B',5,'9행 A → B','합성 근거','대여금'];
+ values[72]=['대시보드에서 등록한 대여·상환 내역 — 자동 표시'];
  const formulas=structuredClone(values);formulas[8][2]=formula();formulas[8][3]=formula(9,true,20);
  return {sourceTitle:'가상 원본 요약',sourceGid:'123',mirrorTitle:mirror,mirrorGid:'456',sourceValues:values,sourceFormulas:formulas,mirrorValues:[['기록ID','일자','보낸 사업자','받은 사업자','금액','구분','상태','버전','메모']],capturedAt:'2026-10-22T00:00:00Z',fingerprint:'synthetic-fingerprint'};
 }
@@ -49,6 +50,71 @@ test('E/H UUID 기반 짧은 중복제외 수식도 기초금액을 바꾸지 �
 test('73행 이후 자동 표시 내용은 원본 이동이나 합계로 다시 읽지 않는다',()=>{
  const raw=fixture();raw.sourceValues[74]=['2026-10-22','가상 A','가상 B',99999,'','','대여금'];raw.sourceValues[75]=['가상 A','가상 B',999,1,998];
  const result=parseIntercompanySheetSource(raw,baseline);assert.equal(result.sourceRows.length,1);assert.equal(result.historicalBasePairs.length,1);assert.deepEqual(result.issues,[]);
+});
+function expanded(end=108){
+ const raw=fixture();
+ raw.sourceValues[end-1]=raw.sourceValues[72];raw.sourceValues[72]=[];
+ raw.sourceValues[47][7]='source-row-48';
+ for(const col of [2,3])raw.sourceFormulas[8][col]=String(raw.sourceFormulas[8][col]).replaceAll('$48:', '$47:').replaceAll('$70,', '$'+end+',');
+ return raw;
+}
+test('추가 내역의 마지막 행이 이동해도 양방향 수식과 수기 행만 읽고 자동 표시된 복제행은 제외한다',()=>{
+ for(const end of [108,215]){
+  const raw=expanded(end);
+  const movement=['10/21','가상 A','가상 B',41,'','','대여금상환(완)'];
+  raw.sourceValues[81]=movement;raw.sourceValues[end-2]=[...movement];raw.sourceValues[end+2]=[...movement];
+  raw.sourceValues[8].splice(2,3,187,20,167);
+  let i=0;const result=parseIntercompanySheetSource(raw,baseline,{newId:()=>[one,two][i++]});
+  assert.equal(intercompanyManualEnd(raw.sourceValues.map(r=>r.slice(0,1))),end);
+  assert.equal(intercompanyManualSum(end,'A9','B9'),`SUMIFS($D$47:$D$${end},$B$47:$B$${end},A9,$C$47:$C$${end},B9)`);
+  assert.deepEqual(result.issues,[]);assert.deepEqual(result.identifierWrites.map(w=>[w.row,w.value]),[[82,one],[end-1,two]]);
+  assert.deepEqual(result.sourceRows.map(s=>s.kind),['loan','repayment','repayment']);
+  assert.equal(result.historicalBasePairs[0].a_to_b,100);assert.equal(result.historicalBasePairs[0].b_to_a,20);
+ }
+});
+test('가변 경계를 벗어난 범위, 열별 끝 행 불일치, 경계 제목 중복과 유실을 거부한다',()=>{
+ for(const bad of [(f:string)=>f.replaceAll('$108,','$111,'),(f:string)=>f.replace('$B$108','$B$107'),(f:string)=>f.replaceAll('$47:','$49:'),(f:string)=>f.replace(',A9,',',B9,')]){
+  const raw=expanded();raw.sourceFormulas[8][2]=bad(String(raw.sourceFormulas[8][2]));
+  assert.ok(parseIntercompanySheetSource(raw,baseline).issues.some(i=>i.code==='pair_formula'));
+ }
+ for(const remove of [true,false]){
+  const raw=fixture();if(remove)raw.sourceValues[72]=[];else raw.sourceValues[85]=raw.sourceValues[72];
+  const result=parseIntercompanySheetSource(raw,baseline);
+  assert.equal(intercompanyManualEnd(raw.sourceValues),null);assert.ok(result.issues.some(i=>i.code==='source_boundary'));assert.equal(result.identifierWrites.length,0);
+ }
+});
+test('과거 중간 행까지의 정상 SUMIFS 수식은 기초금액을 보존하며 잘못된 끝 행은 거부한다',()=>{
+ for(const last of [81,109]){
+  const raw=expanded();raw.sourceFormulas[8][2]=formula().replaceAll('$70,','$'+last+',');
+  const result=parseIntercompanySheetSource(raw,baseline);
+  if(last===81){assert.deepEqual(result.issues,[]);assert.equal(result.historicalBasePairs[0].a_to_b,100);}
+  else assert.ok(result.issues.some(i=>i.code==='pair_formula'));
+ }
+});
+test('세금 대납·카드대여와 H열 메모를 보존하고 I열 연동ID를 재사용한다',()=>{
+ const raw=expanded();
+ raw.sourceValues[71]=['10/21','가상 B','가상 A',10,'','','카드대여(1월~2월)','합성 안내'];
+ raw.sourceValues[73]=['10/21','가상 B','가상 A',12,'','','부가세 대납(카드할부)',two];
+ const initial=parseIntercompanySheetSource(raw,baseline,{newId:()=>one});
+ assert.deepEqual(initial.issues,[]);assert.deepEqual(initial.sourceRows.map(r=>r.kind),['loan','loan','loan']);
+ assert.deepEqual(initial.identifierWrites.map(w=>[w.row,w.column,w.value]),[[72,'I',one]]);
+ assert.equal(initial.sourceRows[1].memo,'카드대여(1월~2월) · 합성 안내');
+ raw.sourceValues[71][8]=one;raw.sourceFormulas[8][3]+='-'+intercompanySourceDedupFormula(72,mirror,'I');
+ const repeat=parseIntercompanySheetSource(raw,baseline);
+ assert.deepEqual(repeat.issues,[]);assert.deepEqual(repeat.identifierWrites,[]);assert.deepEqual(initial.sourceRows,repeat.sourceRows);
+ raw.sourceValues[71][7]='';assert.equal(parseIntercompanySheetSource(raw,baseline).sourceRows[1].id,one);
+});
+test('중복 ID·수식형 ID·대체 열에 이미 있는 메모는 덮어쓰지 않는다',()=>{
+ for(const [h,i,formula] of [[one,two,''],['합성 메모','추가 메모',''],['합성 메모',one,'="합성"'],['source-row-123','','']]){
+  const raw=expanded();raw.sourceValues[71]=['10/21','가상 A','가상 B',7,'','','대여금',h,i];raw.sourceFormulas[71][8]=formula;
+  const result=parseIntercompanySheetSource(raw,baseline);
+  assert.ok(result.issues.some(x=>x.row===72&&x.code==='source_identity'));assert.equal(result.identifierWrites.length,0);
+ }
+});
+test('기존 내역 사이에 삽입된 거래에 과거 행 ID를 다시 부여하지 않는다',()=>{
+ const raw=expanded();raw.sourceValues[48]=raw.sourceValues[47];raw.sourceValues[47]=['10/21','가상 A','가상 B',5,'','','대여금'];
+ const result=parseIntercompanySheetSource(raw,{...baseline,additions:[{id:'source-row-48',date:'2026-10-12',from_business:'a',to_business:'b',amount:5,kind:'loan',memo:''}]},{newId:()=>one});
+ assert.deepEqual(result.issues,[]);assert.deepEqual(result.sourceRows.map(row=>[row.row,row.id]),[[48,one],[49,'source-row-48']]);
 });
 test('직접 숫자로 덮어쓴 합계와 모르는 수식은 추측하지 않고 보류한다',()=>{
  for(const invalid of [123,'=100+SUM(A1:A5)']){const raw=fixture();raw.sourceFormulas[8][2]=invalid;const result=parseIntercompanySheetSource(raw,baseline);assert.ok(result.issues.some(issue=>issue.code==='pair_formula'));}

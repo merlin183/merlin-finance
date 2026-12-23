@@ -188,15 +188,19 @@ test('서버가 보관한 정확한 이전 9셀과 더 새 버전에서만 금�
  const same=harness();same.setRow([prior]);await rejectsCode(syncIntercompanySheetEntry(baseline,{...entry,amount:2000},{...same.options,expectedPreviousRow:prior}),'row_conflict');assert.equal(puts(same).length,0);
 });
 
-function sourceHarness(){
- const source=Array.from({length:170},()=>[] as (string|number)[]),formulas=Array.from({length:170},()=>[] as (string|number)[]);
+function sourceHarness(end=73){
+ const source=Array.from({length:end+5},()=>[] as (string|number)[]),formulas=Array.from({length:end+5},()=>[] as (string|number)[]);
+ source[end-1]=['대시보드에서 등록한 대여·상환 내역 — 자동 표시'];
  source[46]=['기재일','보낸 사업자','받은 사업자','반영 금액','반영 위치','근거','비고'];source[47]=[46307,'가상사업자 A','가상사업자 B',1000,entry.id,'원본 근거','대여금','','원본 마지막 메모'];
  for(let i=0;i<source.length;i++)formulas[i]=[...source[i]];
  const calls:{url:string;init:RequestInit}[]=[];let concurrentEdit=false,uncertain=false;
  const fetcher:typeof fetch=async(input,init={})=>{
   const url=new URL(String(input));calls.push({url:url.href,init});
   if(url.hostname==='oauth2.googleapis.com')return reply({access_token:'synthetic-access-token',token_type:'Bearer',expires_in:3600});
-  if(url.pathname.endsWith('/values:batchGet'))return reply({valueRanges:[{values:formulas},{values:[[...INTERCOMPANY_MIRROR_HEADERS]]}]});
+  if(url.pathname.endsWith('/values:batchGet')){
+   const last=Number(url.searchParams.get('ranges')!.match(/!A1:I(\d+)$/)![1]);
+   return reply({valueRanges:[{values:formulas.slice(0,last)},{values:[[...INTERCOMPANY_MIRROR_HEADERS]]}]});
+  }
   if(url.pathname.endsWith('/values:batchUpdate')){
    const body=JSON.parse(String(init.body));
    for(const update of body.data){const match=String(update.range).match(/!([A-I])(\d+)(?::[A-I]\d+)?$/)!;const row=Number(match[2])-1,column=match[1].charCodeAt(0)-65;for(let j=0;j<update.values[0].length;j++){source[row][column+j]=update.values[0][j];formulas[row][column+j]=update.values[0][j];}}
@@ -204,16 +208,42 @@ function sourceHarness(){
    if(uncertain){uncertain=false;throw Error('SENSITIVE_UNCERTAIN_STAMP');}
    return reply({totalUpdatedCells:body.data.length});
   }
-  if(url.pathname.includes('/values/'))return reply({values:source});
-  return reply({sheets:[{properties:{sheetId:123,title:'가상 원본 요약',gridProperties:{rowCount:170,columnCount:9}}},{properties:{sheetId:456,title:INTERCOMPANY_MIRROR_SHEET_NAME,gridProperties:{rowCount:10000,columnCount:9}}}]});
+  if(url.pathname.includes('/values/')){
+   const [,column,last]=decodeURIComponent(url.pathname).match(/!A1:([AI])(\d+)$/)!;
+   const values=column==='A'?formulas.map(row=>row.slice(0,1)):source;
+   return reply({values:values.slice(0,Number(last))});
+  }
+  return reply({sheets:[{properties:{sheetId:123,title:'가상 원본 요약',gridProperties:{rowCount:source.length,columnCount:9}}},{properties:{sheetId:456,title:INTERCOMPANY_MIRROR_SHEET_NAME,gridProperties:{rowCount:10000,columnCount:9}}}]});
  };
  return {source,formulas,calls,options:{fetcher,env,now:()=>now},concurrent:()=>{concurrentEdit=true;},uncertain:()=>{uncertain=true;}};
 }
 const sourceWrites=(h:ReturnType<typeof sourceHarness>)=>h.calls.filter(call=>call.url.includes('/values:batchUpdate'));
 test('원본·수식·mirror를 bounded 읽고 자동 표시 영역은 fingerprint에서 제외한다',async()=>{
- const h=sourceHarness(),raw=await readIntercompanySheetSource(baseline,h.options);assert.equal(raw.sourceTitle,'가상 원본 요약');assert.equal(raw.sourceValues.length,170);assert.equal(raw.mirrorValues.length,1);assert.equal(sourceWrites(h).length,0);
+ const h=sourceHarness(),raw=await readIntercompanySheetSource(baseline,h.options);assert.equal(raw.sourceTitle,'가상 원본 요약');assert.equal(raw.sourceValues.length,73);assert.equal(raw.mirrorValues.length,1);assert.equal(sourceWrites(h).length,0);
  h.source[74]=['자동 표시 100'];h.formulas[74]=['자동 표시 100'];const next=await readIntercompanySheetSource(baseline,h.options);assert.equal(next.fingerprint,raw.fingerprint);
- const query=new URL(h.calls.find(call=>call.url.includes('/values:batchGet'))!.url);assert.deepEqual(query.searchParams.getAll('ranges'),["'가상 원본 요약'!A1:I170",`'${INTERCOMPANY_MIRROR_SHEET_NAME}'!A1:I10000`]);
+ const query=new URL(h.calls.find(call=>call.url.includes('/values:batchGet'))!.url);assert.deepEqual(query.searchParams.getAll('ranges'),["'가상 원본 요약'!A1:I73",`'${INTERCOMPANY_MIRROR_SHEET_NAME}'!A1:I10000`]);
+});
+test('기존 조회 한도를 넘어선 마지막 수기 행은 감지하고 바로 아래 자동 표시 영역은 제외한다',async()=>{
+ const h=sourceHarness(226);
+ h.source[224]=[46307,'가상사업자 A','가상사업자 B',1000,'','','대여금'];h.formulas[224]=[...h.source[224]];
+ const raw=await readIntercompanySheetSource(baseline,h.options);
+ assert.equal(raw.sourceValues.length,226);
+ assert.equal(raw.sourceValues[224][3],1000);
+ h.source[224][3]=2000;h.formulas[224][3]=2000;
+ const changed=await readIntercompanySheetSource(baseline,h.options);
+ assert.notEqual(changed.fingerprint,raw.fingerprint);
+ h.source[228]=[...h.source[224]];h.formulas[228]=[...h.source[228]];
+ assert.equal((await readIntercompanySheetSource(baseline,h.options)).fingerprint,changed.fingerprint);
+});
+test('자동 표시 경계 삭제·중복·조회 중 이동 시 원본 기록 없이 중단한다',async()=>{
+ for(const fault of ['deleted','duplicate','moved']){
+  const h=sourceHarness();
+  if(fault==='deleted')h.formulas[72]=[];
+  if(fault==='duplicate')h.formulas[75]=[...h.formulas[72]];
+  if(fault==='moved'){h.source[73]=[...h.source[72]];h.source[72]=[];}
+  await rejectsCode(readIntercompanySheetSource(baseline,h.options),fault==='moved'?'source_changed':'headers_changed');
+  assert.equal(sourceWrites(h).length,0);
+ }
 });
 test('원본 H 식별자와 H47 제목만 쓰고 금융값·원문은 보존한다',async()=>{
  const h=sourceHarness(),raw=await readIntercompanySheetSource(baseline,h.options),before=structuredClone(h.source[47]);
@@ -230,6 +260,43 @@ test('H 쓰기 전 원본 금액이 바뀌면 식별자를 쓰지 않는다',asy
 test('H 쓰기 응답이 유실돼도 같은 ID를 다시 확인하고 새 쓰기를 만들지 않는다',async()=>{
  const h=sourceHarness(),raw=await readIntercompanySheetSource(baseline,h.options),writes=[{row:48,value:'source-row-48',expectedRow:Array.from({length:9},(_,i)=>raw.sourceValues[47]?.[i]??null)}];h.uncertain();
  await rejectsCode(stampIntercompanySourceIdentifiers(baseline,raw,writes,h.options),'unavailable');await stampIntercompanySourceIdentifiers(baseline,raw,writes,h.options);assert.equal(sourceWrites(h).length,1);
+});
+test('23건을 넘는 신규 ID와 메모가 있는 행의 I열을 함께 기록하고 재시도는 생략한다',async()=>{
+ const h=sourceHarness(102);
+ const writes=Array.from({length:30},(_,i)=>{
+  const row=72+i,column=i===0?'I':'H';
+  const cells=[46307,'가상사업자 A','가상사업자 B',1000,'','','대여금',...(i===0?['보존할 메모']:[])];
+  h.source[row-1]=[...cells];h.formulas[row-1]=[...cells];
+  return {row,column:column as 'H'|'I',value:`10000000-0000-4000-8000-${String(i+1).padStart(12,'0')}`,expectedRow:Array.from({length:9},(_,n)=>cells[n]??null)};
+ });
+ const raw=await readIntercompanySheetSource(baseline,h.options);
+ const saved=await stampIntercompanySourceIdentifiers(baseline,raw,writes,h.options);
+ assert.equal(saved.sourceValues[71][7],'보존할 메모');assert.equal(saved.sourceValues[71][8],writes[0].value);
+ assert.equal(saved.sourceValues[100][7],writes.at(-1)!.value);
+ await stampIntercompanySourceIdentifiers(baseline,raw,writes,h.options);
+ assert.equal(sourceWrites(h).length,1);
+});
+test('표시 영역의 행과 수기 영역에서 동시 수정된 메모·수식은 ID 부여로 덮어쓰지 않는다',async()=>{
+ const h=sourceHarness(91);
+ h.source[89]=[46307,'가상사업자 A','가상사업자 B',1000,'','','대여금','기존 메모'];h.formulas[89]=[...h.source[89]];
+ const raw=await readIntercompanySheetSource(baseline,h.options);
+ const write={row:90,value:entry.id,column:'I' as const,expectedRow:[...h.source[89],null]};
+ await rejectsCode(stampIntercompanySourceIdentifiers(baseline,raw,[{...write,row:91}],h.options),'invalid_entry');
+ h.formulas[89][8]='=""';
+ await rejectsCode(stampIntercompanySourceIdentifiers(baseline,raw,[write],h.options),'row_conflict');
+ h.source[89][7]='수정된 메모';h.formulas[89]=[...h.source[89]];
+ await rejectsCode(stampIntercompanySourceIdentifiers(baseline,raw,[write],h.options),'source_changed');
+ assert.equal(sourceWrites(h).length,0);
+});
+test('뒤쪽 수기 행의 금액을 정정할 때 기존 카드대여 설명을 보존하고 자동 표는 거부한다',async()=>{
+ const h=sourceHarness(143);
+ h.source[141]=[46307,'가상사업자 A','가상사업자 B',1000,entry.id,'','카드대여(1월)'];h.formulas[141]=[...h.source[141]];
+ const raw=await readIntercompanySheetSource(baseline,h.options);
+ const update={row:142,expectedRow:[...h.source[141],null,null],date:'2026-10-22',fromParty:'company-a',toParty:'company-b',amount:3000,kind:'loan' as const};
+ await rejectsCode(reconcileIntercompanySourceRows(baseline,raw,[{...update,row:143}],h.options),'invalid_entry');
+ const after=await reconcileIntercompanySourceRows(baseline,raw,[update],h.options);
+ assert.equal(after.sourceValues[141][3],3000);assert.equal(after.sourceValues[141][6],'카드대여(1월)');
+ assert.equal(sourceWrites(h).length,1);
 });
 test('선택한 linked 원본의 A:D/G만 바꾸고 날짜는 Google serial로 보관한다',async()=>{
  const h=sourceHarness(),raw=await readIntercompanySheetSource(baseline,h.options),before=structuredClone(h.source[47]);
@@ -252,5 +319,28 @@ test('명시적 native UUID에 대해서만 원본 C/D dedup 수식을 수리하
  const after=await normalizeIntercompanySourceFormulas(sourceBaseline,raw,parsed,new Set([entry.id]),h.options);
  const data=JSON.parse(String(sourceWrites(h)[0].init.body));assert.equal(data.valueInputOption,'USER_ENTERED');assert.deepEqual(data.data.map((row:{range:string})=>row.range),["'가상 원본 요약'!C9:D9"]);
  assert.ok(String(after.sourceFormulas[8][2]).includes(`COUNTIF(${sheet}$A$2:$A$10000,$E$48)=1`));assert.equal(after.sourceValues[47][4],entry.id);assert.equal(after.sourceValues[47][3],1000);
+ assert.ok(String(after.sourceFormulas[8][2]).includes('SUMIFS($D$47:$D$73,$B$47:$B$73,A9,$C$47:$C$73,B9)'));
+ assert.ok(String(after.sourceFormulas[8][3]).includes('SUMIFS($D$47:$D$73,$B$47:$B$73,B9,$C$47:$C$73,A9)'));
  await normalizeIntercompanySourceFormulas(sourceBaseline,after,{...parsed,fingerprint:after.fingerprint},new Set([entry.id]),h.options);assert.equal(sourceWrites(h).length,1);
+});
+
+test('이동한 표 경계를 유지하고 H 메모 뒤 I열에 연결된 UUID만 중복 차감한다',async()=>{
+ const h=sourceHarness(201);
+ h.source[1]=['원장 기록 2020-01-01~2020-10-01 · 확인 2020-10-20'];
+ h.source[8]=['가상사업자 A','가상사업자 B',500,350,150,'','합성 근거'];
+ h.source[47]=[];
+ h.source[199]=[46307,'가상사업자 B','가상사업자 A',250,'','','대여금','기존 메모',entry.id];
+ for(const index of [1,8,47,199])h.formulas[index]=[...h.source[index]];
+ const sheet=`'${INTERCOMPANY_MIRROR_SHEET_NAME}'!`;
+ const formula=(a:string,b:string,base:number)=>`=(${base}+SUMIFS($D$47:$D$201,$B$47:$B$201,${a},$C$47:$C$201,${b}))+SUMIFS(${sheet}$E$2:$E$10000,${sheet}$C$2:$C$10000,${a},${sheet}$D$2:$D$10000,${b},${sheet}$G$2:$G$10000,"정상")`;
+ h.formulas[8][2]=formula('A9','B9',500);h.formulas[8][3]=formula('B9','A9',100);
+ const sourceBaseline={...baseline,pairs:[{business_a:'company-a',business_b:'company-b',a_to_b:500,b_to_a:100,note:''}]};
+ const raw=await readIntercompanySheetSource(sourceBaseline,h.options),parsed=parseIntercompanySheetSource(raw,sourceBaseline);
+ assert.deepEqual(parsed.issues,[]);
+ await normalizeIntercompanySourceFormulas(sourceBaseline,raw,parsed,new Set(),h.options);
+ assert.equal(sourceWrites(h).length,0);
+ const after=await normalizeIntercompanySourceFormulas(sourceBaseline,raw,parsed,new Set([entry.id]),h.options);
+ assert.equal(after.sourceFormulas[8][2],formula('A9','B9',500));
+ assert.equal(after.sourceFormulas[8][3],formula('B9','A9',100)+`-IF(AND($I$200<>"",COUNTIF(${sheet}$A$2:$A$10000,$I$200)=1),$D$200,0)`);
+ assert.deepEqual(after.sourceValues[199].slice(7),['기존 메모',entry.id]);
 });

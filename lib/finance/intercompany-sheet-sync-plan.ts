@@ -15,28 +15,36 @@ const sourceFinance=(row:IntercompanySourceRow):Financial=>({date:row.date,from:
 const same=(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b);
 const conflict=(message:string,row:number|null=null):never=>{throw new IntercompanySyncConflict(message,row);};
 
-/** Check identities before writing even harmless H stamps; lost identities must not become new money. */
+/** Check identities before stamping any ID; lost identities must not become new money. */
 export function assertIntercompanySourceIdentities(register:IntercompanyRegisterData,source:IntercompanySheetSource,raw:IntercompanySheetRaw){
  if(source.issues.length){const issue=source.issues[0];conflict(issue.message,issue.row);}
  const previous=register.sheet_sync;
  if(previous){
+  const currentRows=new Map(source.sourceRows.map(row=>[row.id,row]));
   for(const old of previous.rows.filter(r=>r.origin==='source')){
-   const current=source.sourceRows.find(r=>r.id===old.id);
+   const current=currentRows.get(old.id);
    if(!current)throw new IntercompanySyncConflict('이전에 반영한 원본 기록의 연동ID가 사라졌습니다. 삭제·이동한 행과 연동ID를 확인해주세요.',old.source_row);
-   const h=raw.sourceValues[current.row-1]?.[7],e=raw.sourceValues[current.row-1]?.[4];
-   if(!h&&e!==old.native_id)conflict('원본의 연동ID가 지워졌습니다. 기존 ID를 복원한 뒤 다시 동기화해주세요.',current.row);
+   const stamped=raw.sourceValues[current.row-1]?.[current.idColumn==='I'?8:7];
+   if(!stamped&&(!old.native_id||current.nativeId!==old.native_id))conflict('원본의 연동ID가 지워졌습니다. 기존 ID를 복원한 뒤 다시 동기화해주세요.',current.row);
    if(old.native_id&&current.nativeId&&current.nativeId!==old.native_id)conflict('이미 연결된 대시보드 기록의 식별자가 바뀌었습니다. 원본 연결을 확인해주세요.',current.row);
   }
  }
  const knownOld=new Set(register.baseline?.additions.map(r=>r.id)??[]);
+ const linkedIds=new Set([...register.entries.map(r=>r.id),...source.mirrorRows.map(r=>r.id)]);
+ const used=new Set<string>();
  for(const row of source.sourceRows){
+  const link=row.nativeId??(linkedIds.has(row.id)?row.id:null);
+  if(link){
+   if(used.has(link)||linkedIds.has(row.id)&&row.id!==link)conflict('원본의 연동ID와 대시보드 기록 연결이 중복되거나 서로 다릅니다.',row.row);
+   used.add(link);
+  }
   if(row.date>today())conflict('미래 날짜는 실제 대여·상환 내역으로 반영할 수 없습니다.',row.row);
   if(row.id.startsWith('source-row-')&&!knownOld.has(row.id))conflict('기존 원본 기록의 연동ID를 확인해주세요.',row.row);
  }
 }
 
 /** Pure merge: explicit IDs link records; equal amounts/dates never merge distinct IDs. */
-export function planIntercompanySheetSync(register:IntercompanyRegisterData,source:IntercompanySheetSource,raw:IntercompanySheetRaw,options:{reconciledRows?:ReadonlySet<number>}={}):IntercompanySyncPlan{
+export function planIntercompanySheetSync(register:IntercompanyRegisterData,source:IntercompanySheetSource,raw:IntercompanySheetRaw,options:{reconciledRows?:ReadonlySet<number>;verifyTotals?:boolean}={}):IntercompanySyncPlan{
  if(!register.baseline)conflict('원본 대여금 기준 자료를 먼저 연결해주세요.');
  assertIntercompanySourceIdentities(register,source,raw);
  const baseline=register.baseline!,native=new Map(register.entries.map(e=>[e.id,e])),mirrors=new Map(source.mirrorRows.map(r=>[r.id,r]));
@@ -89,7 +97,8 @@ export function planIntercompanySheetSync(register:IntercompanyRegisterData,sour
   if(native.has(mirror.id)||representedMirrors.has(mirror.id))continue;
   rows.push({id:mirror.id,source_row:mirror.row,date:mirror.date,from_business:mirror.fromParty,to_business:mirror.toParty,amount:mirror.amount,kind:mirror.kind,memo:mirror.memo,native_id:null,origin:'mirror',voided:mirror.voided});
  }
- if(register.sheet_sync)for(const old of register.sheet_sync.rows){if(!rows.some(r=>r.id===old.id))conflict('이전에 반영한 시트 기록이 없어졌습니다. 삭제한 행과 연동ID를 확인해주세요.',old.source_row);}
+ const importedIds=new Set(rows.map(r=>r.id));
+ if(register.sheet_sync)for(const old of register.sheet_sync.rows){if(!importedIds.has(old.id))conflict('이전에 반영한 시트 기록이 없어졌습니다. 삭제한 행과 연동ID를 확인해주세요.',old.source_row);}
  const through=[baseline.as_of,...rows.map(r=>r.date),...register.entries.map(e=>e.entry_date)].sort().at(-1)!;
  const snapshot=intercompanySheetSnapshotInputSchema.parse({fingerprint:source.fingerprint,through_date:through,historical_base_pairs:source.historicalBasePairs.map(p=>({business_a:p.business_a,business_b:p.business_b,a_to_b:p.a_to_b,b_to_a:p.b_to_a})),rows:rows.sort((a,b)=>a.id.localeCompare(b.id)),mirrored_max_row:Math.max(1,...source.mirrorRows.map(r=>r.row),...register.entries.map(e=>e.sheet_row))});
  const oldRows=new Map<string,{financial:Financial;memo:string;voided:boolean}>();
@@ -111,6 +120,24 @@ export function planIntercompanySheetSync(register:IntercompanyRegisterData,sour
  const basisUpdated=snapshot.historical_base_pairs.filter(p=>{const old=oldBase.find(o=>pairKey(o)===pairKey(p));return !old||old.a_to_b!==p.a_to_b||old.b_to_a!==p.b_to_a;}).length;
  // Overflow/unknown-party checks run before any financial write.
  const projected=register.entries.map(e=>{const a=amendments.find(a=>a.id===e.id);return a?{...e,...a,version:e.version+1}:e;});
- buildIntercompanyRegister({...register,entries:projected,sheet_sync:{...snapshot,revision:1,synced_at:new Date().toISOString()}},[]);
+ const sheet_sync={...snapshot,revision:1,synced_at:new Date().toISOString()};
+ buildIntercompanyRegister({...register,entries:projected,sheet_sync},[]);
+ if(options.verifyTotals){
+  // Compare both directions after formula repair. A linked edit is written back
+  // only after the DB commit, so use its actual sheet version for this check.
+  const visible=register.entries.flatMap(entry=>{
+   const mirror=mirrors.get(entry.id),row=mirror??linked.get(entry.id);
+   return row?[{...entry,from_party:row.fromParty,to_party:row.toParty,amount:row.amount,voided:mirror?.voided??false}]:[];
+  });
+  const model=buildIntercompanyRegister({...register,entries:visible,sheet_sync},[]);
+  const byPair=new Map(model.pairs.map(pair=>[pair.key,pair]));
+  for(const p of source.historicalBasePairs){
+   const pair=byPair.get(JSON.stringify([p.business_a,p.business_b].sort()));
+   const forward=pair?.businessA.key===p.business_a;
+   if(!pair||p.source_a_to_b!==(forward?pair.aToB:pair.bToA)||p.source_b_to_a!==(forward?pair.bToA:pair.aToB)){
+    conflict('시트의 양방향 합계와 원본 거래 합산 결과가 다릅니다. 사업자명·금액·연동ID를 확인해주세요.',p.row);
+   }
+  }
+ }
  return {snapshot,amendments,sourceUpdates,summary:{added,updated,unchanged,basisUpdated}};
 }

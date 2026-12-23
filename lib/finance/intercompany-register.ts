@@ -45,7 +45,7 @@ export const intercompanySheetSnapshotInputSchema=z.object({
  const pairKeys=value.historical_base_pairs.map(p=>JSON.stringify([p.business_a,p.business_b].sort())),links=value.rows.flatMap(r=>r.native_id?[r.native_id]:[]),positions=value.rows.map(r=>`${r.origin}:${r.source_row}`);
  if(new Set(pairKeys).size!==pairKeys.length||value.historical_base_pairs.some(p=>p.business_a===p.business_b))ctx.addIssue({code:z.ZodIssueCode.custom,message:'원본 기준 사업자 쌍을 확인해주세요.'});
  if(new Set(value.rows.map(r=>r.id)).size!==value.rows.length||new Set(links).size!==links.length)ctx.addIssue({code:z.ZodIssueCode.custom,message:'원본 기록 식별자나 연결이 중복되었습니다.'});
- if(new Set(positions).size!==positions.length||value.through_date>today()||value.rows.some(r=>r.from_business===r.to_business||r.date>value.through_date||r.date>today()||r.origin==='source'&&(r.source_row<48||r.source_row>70)||r.origin==='mirror'&&r.source_row>value.mirrored_max_row))ctx.addIssue({code:z.ZodIssueCode.custom,message:'원본 기록의 사업자·일자·행을 확인해주세요.'});
+ if(new Set(positions).size!==positions.length||value.through_date>today()||value.rows.some(r=>r.from_business===r.to_business||r.date>value.through_date||r.date>today()||r.origin==='source'&&r.source_row<48||r.origin==='mirror'&&r.source_row>value.mirrored_max_row))ctx.addIssue({code:z.ZodIssueCode.custom,message:'원본 기록의 사업자·일자·행을 확인해주세요.'});
 });
 export type IntercompanySourceRow=z.infer<typeof intercompanySourceRowSchema>;
 export type IntercompanySheetSnapshotInput=z.infer<typeof intercompanySheetSnapshotInputSchema>;

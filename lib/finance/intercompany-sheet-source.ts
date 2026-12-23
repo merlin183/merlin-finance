@@ -2,9 +2,9 @@ import type {IntercompanyBaseline} from './intercompany-register';
 
 export type IntercompanySheetCell=string|number|boolean|null;
 export type IntercompanySheetRaw={sourceTitle:string;sourceGid:string;mirrorTitle:string;mirrorGid:string;sourceValues:IntercompanySheetCell[][];sourceFormulas:IntercompanySheetCell[][];mirrorValues:IntercompanySheetCell[][];capturedAt:string;fingerprint:string};
-export type IntercompanySourceRow={id:string;row:number;nativeId:string|null;date:string;fromParty:string;toParty:string;amount:number;kind:'loan'|'repayment';memo:string;financialPreimage:IntercompanySheetCell[]};
+export type IntercompanySourceRow={id:string;row:number;idColumn?:'H'|'I';nativeId:string|null;date:string;fromParty:string;toParty:string;amount:number;kind:'loan'|'repayment';memo:string;financialPreimage:IntercompanySheetCell[]};
 export type IntercompanyMirrorRow={id:string;row:number;date:string;fromParty:string;toParty:string;amount:number;kind:'loan'|'repayment';voided:boolean;version:number;memo:string;cells:(string|number)[]};
-export type IntercompanyIdentifierWrite={row:number;value:string;expectedRow:IntercompanySheetCell[]};
+export type IntercompanyIdentifierWrite={row:number;value:string;column?:'H'|'I';expectedRow:IntercompanySheetCell[]};
 export type IntercompanySourcePair={business_a:string;business_b:string;a_to_b:number;b_to_a:number;row:number;note:string;source_a_to_b:number;source_b_to_a:number;base_a_expression?:string;base_b_expression?:string};
 export type IntercompanySourceIssue={row:number|null;code:string;message:string};
 export type IntercompanySheetSource={sourceRows:IntercompanySourceRow[];historicalBasePairs:IntercompanySourcePair[];mirrorRows:IntercompanyMirrorRow[];identifierWrites:IntercompanyIdentifierWrite[];period:{sourceStart:string|null;ledgerThrough:string|null;sourceCheckedAt:string|null;raw:string};issues:IntercompanySourceIssue[];fingerprint:string;counts:{sourceRows:number;mirrorRows:number;pairs:number}};
@@ -30,6 +30,37 @@ function kind(value:IntercompanySheetCell|undefined):'loan'|'repayment'|null{
  if(/^대여금상환(?:[·;,].*)?$/.test(normalized))return 'repayment';
  if(/^대여금(?:[·;,].*)?$/.test(normalized))return 'loan';return null;
 }
+/** Only the manual section accepts these explicit variants of the two transaction kinds. */
+export function intercompanySourceKind(value:IntercompanySheetCell|undefined):'loan'|'repayment'|null{
+ const label=text(value).normalize('NFKC').replace(/\s+/g,'');
+ if(/^(?:대여금?상환|상환)(?:\(완(?:료)?\))?(?:[·;,].*)?$/.test(label))return 'repayment';
+ if(/^(?:대여|카드대여(?:\([^()]+\))?|부가세대납(?:\(카드할부\))?)(?:[·;,].*)?$/.test(label))return 'loan';
+ return kind(label);
+}
+
+/** Exclusive 1-based boundary. Fail closed rather than importing the QUERY result. */
+export function intercompanyManualEnd(values:IntercompanySheetCell[][]):number|null{
+ let end:number|null=null;
+ for(let i=47;i<values.length;i++){
+  if(text(values[i]?.[0]).replace(/\s+/g,'')!=='대시보드에서등록한대여·상환내역—자동표시')continue;
+  if(end!==null||i===47)return null;
+  end=i+1;
+ }
+ return end;
+}
+
+/** Both headers are harmless SUMIFS anchors that follow row insertions at either edge. */
+export function intercompanyManualSum(end:number,a:string,b:string){
+ return `SUMIFS($D$47:$D$${end},$B$47:$B$${end},${a},$C$47:$C$${end},${b})`;
+}
+function validManualSum(value:string,end:number,a:string,b:string){
+ if(value===intercompanyManualSum(end,a,b))return true;
+ // Existing first-data-row formulas are normalized by the writer after validation.
+ const legacy=value.match(/^SUMIFS\(\$D\$48:\$D\$(\d+),/);
+ if(!legacy)return false;
+ const last=Number(legacy[1]);
+ return last>=48&&last<end&&value===`SUMIFS($D$48:$D$${last},$B$48:$B$${last},${a},$C$48:$C$${last},${b})`;
+}
 // Whitespace inside quoted sheet names and string criteria is significant.
 function compact(formula:string){let out='',quote='';for(let i=0;i<formula.length;i++){const c=formula[i];if(quote){out+=c;if(c===quote){if(formula[i+1]===quote){out+=formula[++i];}else quote='';}}else if(c==='"'||c==="'"){quote=c;out+=c;}else if(!/\s/.test(c))out+=c;}return out;}
 function unwrap(value:string){let out=value;while(out.startsWith('(')&&out.endsWith(')')){let depth=0,quote='',whole=true;for(let i=0;i<out.length;i++){const c=out[i];if(quote){if(c===quote){if(out[i+1]===quote)i++;else quote='';}continue;}if(c==='"'||c==="'"){quote=c;continue;}if(c==='(')depth++;if(c===')')depth--;if(depth===0&&i<out.length-1){whole=false;break;}}if(!whole)break;out=out.slice(1,-1);}return out;}
@@ -43,15 +74,14 @@ function dedupClause(row:number,mirror:string,type:'loan'|'repayment'){
  const count=(state:string)=>`COUNTIFS(${sheet}$A$2:$A$10000,$E$${row},${sheet}$B$2:$B$10000,TEXT($A$${row},"yyyy-mm-dd"),${sheet}$C$2:$C$10000,$B$${row},${sheet}$D$2:$D$10000,$C$${row},${sheet}$E$2:$E$10000,$D$${row},${sheet}$F$2:$F$10000,"${label}",${sheet}$G$2:$G$10000,"${state}")`;
  return `IF(AND($E$${row}<>"",(${count('정상')}+${count('취소')})=1),$D$${row},0)`;
 }
-export function intercompanySourceDedupFormula(row:number,mirror:string,column:'E'|'H'){
+export function intercompanySourceDedupFormula(row:number,mirror:string,column:'E'|'H'|'I'){
  const sheet=`'${mirror.replace(/'/g,"''")}'!`;
  return `IF(AND($${column}$${row}<>"",COUNTIF(${sheet}$A$2:$A$10000,$${column}$${row})=1),$D$${row},0)`;
 }
-function formulaBase(formula:IntercompanySheetCell,pairRow:number,forward:boolean,mirror:string,sourceRows:IntercompanySourceRow[],values:IntercompanySheetCell[][]):{amount:number;expression:string}|null{
+function formulaBase(formula:IntercompanySheetCell,pairRow:number,forward:boolean,mirror:string,sourceRows:IntercompanySourceRow[],values:IntercompanySheetCell[][],end:number):{amount:number;expression:string}|null{
  if(typeof formula!=='string'||!formula.startsWith('=')||formula.length>32768)return null;
  let depth=0,quote='';for(let i=0;i<formula.length;i++){const c=formula[i];if(quote){if(c===quote){if(formula[i+1]===quote)i++;else quote='';}continue;}if(c==='"'||c==="'"){quote=c;continue;}if(c==='('&&++depth>128)return null;if(c===')'&&--depth<0)return null;}if(depth!==0||quote)return null;
  const a=forward?`A${pairRow}`:`B${pairRow}`,b=forward?`B${pairRow}`:`A${pairRow}`,sheet=`'${mirror.replace(/'/g,"''")}'!`;
- const manual=`SUMIFS($D$48:$D$70,$B$48:$B$70,${a},$C$48:$C$70,${b})`;
  const mirrored=`SUMIFS(${sheet}$E$2:$E$10000,${sheet}$C$2:$C$10000,${a},${sheet}$D$2:$D$10000,${b},${sheet}$G$2:$G$10000,"정상")`;
  const parts=terms(compact(formula.slice(1)));let base:number|null=null,expression='',manualCount=0,mirrorCount=0;const used=new Set<number>();
  for(const part of parts){
@@ -60,10 +90,13 @@ function formulaBase(formula:IntercompanySheetCell,pairRow:number,forward:boolea
    if(base!==null)return null;const evidence=[35,36,37].map(index=>integer(values[index]?.[3],true));if(evidence.some(value=>value===null))return null;
    const sum=evidence.reduce<number>((total,value)=>total+(value??0),0);if(!Number.isSafeInteger(sum))return null;base=sum;expression=part.value;continue;
   }
-  if(part.sign===1&&part.value===manual){manualCount++;continue;}
+  if(part.sign===1&&validManualSum(part.value,end,a,b)){manualCount++;continue;}
   if(part.sign===1&&part.value===mirrored){mirrorCount++;continue;}
-  const deduction=part.sign===-1?sourceRows.find(row=>part.value===dedupClause(row.row,mirror,'loan')||part.value===dedupClause(row.row,mirror,'repayment')||part.value===intercompanySourceDedupFormula(row.row,mirror,'E')||part.value===intercompanySourceDedupFormula(row.row,mirror,'H')):undefined;
-  if(!deduction||used.has(deduction.row))return null;used.add(deduction.row);
+  const deductionRow=part.sign===-1?Number(part.value.match(/^IF\(AND\(\$[EHI]\$(\d+)<>/)?.[1]):NaN;
+  const deduction=sourceRows.find(row=>row.row===deductionRow);
+  if(!deduction||used.has(deductionRow))return null;
+  if(part.value!==intercompanySourceDedupFormula(deductionRow,mirror,'E')&&part.value!==intercompanySourceDedupFormula(deductionRow,mirror,deduction.idColumn??'H')&&part.value!==dedupClause(deductionRow,mirror,'loan')&&part.value!==dedupClause(deductionRow,mirror,'repayment'))return null;
+  used.add(deductionRow);
  }
  if(base===null&&manualCount===0&&mirrorCount===1&&parts.length===1)return {amount:0,expression:'0'};
  return base!==null&&manualCount===1&&mirrorCount===1?{amount:base,expression}:null;
@@ -84,19 +117,41 @@ export function parseIntercompanySheetSource(raw:IntercompanySheetRaw,baseline:I
  const sourceHeader=['기재일','보낸 사업자','받은 사업자','반영 금액','반영 위치','근거','비고'];
  if(sourceHeader.some((value,index)=>text(raw.sourceValues[46]?.[index])!==value))issue(47,'source_header','원본 추가 내역의 열 제목이 변경되었습니다.');
  if(text(raw.sourceValues[46]?.[7])&&!['연동ID'].includes(text(raw.sourceValues[46]?.[7])))issue(47,'source_identity_header','원본 연동ID 열 제목을 확인해주세요.');
+ const end=intercompanyManualEnd(raw.sourceValues);
+ if(end===null||!rowCells(raw.sourceValues,end).slice(1,4).every(blank)){
+  issue(end,'source_boundary','수기 입력란 아래 대시보드 자동 표시 제목을 확인해주세요.');
+  return {sourceRows,historicalBasePairs,mirrorRows,identifierWrites,period,issues,fingerprint:raw.fingerprint,counts:{sourceRows:0,mirrorRows:0,pairs:0}};
+ }
  const ids=new Set<string>(),linkedIds=new Set<string>();
- for(let row=48;row<=70;row++){
-  const cells=rowCells(raw.sourceValues,row);if(cells.slice(0,8).every(blank))continue;
+ // An inserted manual record may occupy a legacy row number. Keep its older ID with the original row.
+ const existingIds=new Set(raw.sourceValues.slice(47,end-1).flatMap(cells=>[text(cells?.[7]),text(cells?.[8])]).filter(sourceId));
+ const reserved=new Set(baseline.additions.map(row=>row.id).filter(id=>existingIds.has(id)));
+ for(let row=48;row<end;row++){
+  const cells=rowCells(raw.sourceValues,row);if(cells.every(blank))continue;
+  const h=text(cells[7]),i=text(cells[8]),hId=sourceId(h),iId=sourceId(i);
+  if(cells.slice(0,5).every(blank)&&!hId&&!iId)continue;
   if(cells.slice(0,7).every(blank)){issue(row,'source_empty_identity','식별자만 남은 원본 행을 확인해주세요.');continue;}
-  const from=party(cells[1]),to=party(cells[2]),value=integer(cells[3]),day=date(cells[0],year),type=kind(cells[6]);
+  const from=party(cells[1]),to=party(cells[2]),value=integer(cells[3]),day=date(cells[0],year),type=intercompanySourceKind(cells[6]);
   if(!from||!to||from===to||value===null||!day||!type){issue(row,'source_row_invalid','원본 행의 날짜·사업자·금액·대여/상환 구분을 확인해주세요.');continue;}
   const nativeId=uuid.test(text(cells[4]))?text(cells[4]).toLowerCase():null;
-  let id=text(cells[7]);
-  if(!id){id=row<=55?`source-row-${row}`:nativeId??(options.newId??(()=>crypto.randomUUID()))();identifierWrites.push({row,value:id,expectedRow:cells});}
+  // H is normally the ID column. Preserve an existing plain-text memo there; stamp the spare I column once.
+  const hMemo=!blank(cells[7])&&!hId;
+  const idColumn=iId||hMemo?'I':'H';
+  const formulas=raw.sourceFormulas[row-1];
+  if(hId&&iId||hMemo&&(typeof cells[7]!=='string'||!h||/^(?:source-row-|[0-9a-f]{8}-)/i.test(h)||(!blank(cells[8])&&!iId))
+    ||text(formulas?.[7]).startsWith('=')||idColumn==='I'&&text(formulas?.[8]).startsWith('=')){
+   issue(row,'source_identity','원본 H·I열 연동ID와 메모를 확인해주세요.');continue;
+  }
+  let id=idColumn==='I'?i:h;
+  if(!id){
+   const legacy=`source-row-${row}`;
+   id=row<=55&&!reserved.has(legacy)?legacy:nativeId??(options.newId??(()=>crypto.randomUUID()))();
+   identifierWrites.push({row,value:id,column:idColumn,expectedRow:cells});
+  }
   if(uuid.test(id))id=id.toLowerCase();
   if(!sourceId(id)||ids.has(id)||nativeId&&linkedIds.has(nativeId)){issue(row,'source_identity','원본 기록 식별자가 잘못되었거나 중복되었습니다.');continue;}
   ids.add(id);if(nativeId)linkedIds.add(nativeId);
-  sourceRows.push({id,row,nativeId,date:day,fromParty:from,toParty:to,amount:value,kind:type,memo:[text(cells[5]),text(cells[6])].filter(Boolean).join(' · '),financialPreimage:cells.slice(0,7)});
+  sourceRows.push({id,row,idColumn,nativeId,date:day,fromParty:from,toParty:to,amount:value,kind:type,memo:[text(cells[5]),text(cells[6]),hMemo?h:''].filter(Boolean).join(' · '),financialPreimage:cells.slice(0,7)});
  }
  const mirrorHeader=['기록ID','일자','보낸 사업자','받은 사업자','금액','구분','상태','버전','메모'];
  if(mirrorHeader.some((value,index)=>text(raw.mirrorValues[0]?.[index])!==value))issue(null,'mirror_header','기록 탭의 열 제목이 변경되었습니다.');
@@ -112,7 +167,7 @@ export function parseIntercompanySheetSource(raw:IntercompanySheetRaw,baseline:I
   const cells=rowCells(raw.sourceValues,row),from=party(cells[0]),to=party(cells[1]);if(!from||!to)continue;
   const key=JSON.stringify([from,to].sort()),a=integer(cells[2],true),b=integer(cells[3],true),net=typeof cells[4]==='number'?cells[4]:null;
   if(from===to||pairs.has(key)||a===null||b===null||net!==a-b){issue(row,'pair_invalid','원본 사업자 쌍의 방향별 금액과 순증감을 확인해주세요.');continue;}
-  const formulas=rowCells(raw.sourceFormulas,row),baseA=formulaBase(formulas[2],row,true,raw.mirrorTitle,sourceRows,raw.sourceValues),baseB=formulaBase(formulas[3],row,false,raw.mirrorTitle,sourceRows,raw.sourceValues);
+  const formulas=rowCells(raw.sourceFormulas,row),baseA=formulaBase(formulas[2],row,true,raw.mirrorTitle,sourceRows,raw.sourceValues,end),baseB=formulaBase(formulas[3],row,false,raw.mirrorTitle,sourceRows,raw.sourceValues,end);
   if(baseA===null||baseB===null){issue(row,'pair_formula','지원되지 않는 원본 합계 수식입니다. 기존 원본과 비교가 필요합니다.');continue;}
   pairs.add(key);historicalBasePairs.push({business_a:from,business_b:to,a_to_b:baseA.amount,b_to_a:baseB.amount,row,note:text(cells[6]),source_a_to_b:a,source_b_to_a:b,base_a_expression:baseA.expression,base_b_expression:baseB.expression});
  }

@@ -2,7 +2,7 @@
 import {createHash,createPrivateKey,sign} from 'node:crypto';
 import {intercompanyEntrySchema,type IntercompanyBaseline,type IntercompanyEntry} from './intercompany-register';
 import type {IntercompanyIdentifierWrite,IntercompanySheetCell,IntercompanySheetRaw} from './intercompany-sheet-source';
-import {intercompanySourceDedupFormula,type IntercompanySheetSource} from './intercompany-sheet-source';
+import {intercompanyManualEnd,intercompanyManualSum,intercompanySourceDedupFormula,intercompanySourceKind,type IntercompanySheetSource} from './intercompany-sheet-source';
 
 export const INTERCOMPANY_MIRROR_SHEET_NAME='사업자간 대여금_대시보드기록';
 export const INTERCOMPANY_MIRROR_HEADERS=['기록ID','일자','보낸 사업자','받은 사업자','금액','구분','상태','버전','메모'] as const;
@@ -134,7 +134,13 @@ const matrix=(value:unknown,maxRows:number):IntercompanySheetCell[][]=>{
  if(!Array.isArray(value)||value.length>maxRows||value.some(row=>!Array.isArray(row)||row.length>9||row.some(cell=>cell!==null&&!['string','number','boolean'].includes(typeof cell))))return fail('verification');
  return value as IntercompanySheetCell[][];
 };
-const rawFingerprint=(raw:Pick<IntercompanySheetRaw,'sourceGid'|'mirrorGid'|'sourceValues'|'sourceFormulas'|'mirrorValues'>)=>createHash('sha256').update(JSON.stringify({sourceGid:raw.sourceGid,mirrorGid:raw.mirrorGid,sourceValues:raw.sourceValues.slice(0,70),sourceFormulas:raw.sourceFormulas.slice(0,70),mirrorValues:raw.mirrorValues})).digest('hex');
+function manualEnd(raw:Pick<IntercompanySheetRaw,'sourceValues'|'sourceFormulas'>){
+ const end=intercompanyManualEnd(raw.sourceValues);
+ if(end===null||intercompanyManualEnd(raw.sourceFormulas)!==end)return fail('source_changed');
+ return end;
+}
+// The two source matrices stop at the title immediately following the manual entries.
+const rawFingerprint=(raw:Pick<IntercompanySheetRaw,'sourceGid'|'mirrorGid'|'sourceValues'|'sourceFormulas'|'mirrorValues'>)=>createHash('sha256').update(JSON.stringify({sourceGid:raw.sourceGid,mirrorGid:raw.mirrorGid,sourceValues:raw.sourceValues,sourceFormulas:raw.sourceFormulas,mirrorValues:raw.mirrorValues})).digest('hex');
 async function withSheetClient<T>(options:Options,work:(request:(url:string,init?:RequestInit)=>Promise<unknown>)=>Promise<T>):Promise<T>{
  const jwt=assertion(options.env??process.env,(options.now??Date.now)());
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),Math.min(30000,Math.max(1,options.timeoutMs??30000))),fetcher=options.fetcher??fetch;
@@ -154,7 +160,7 @@ async function withSheetClient<T>(options:Options,work:(request:(url:string,init
  }catch(error){if(error instanceof IntercompanySheetError)throw error;throw new IntercompanySheetError('unavailable');}finally{clearTimeout(timer);}
 }
 
-/** Server-only bounded read; automatic presentation rows below 70 never enter source identity. */
+/** Locate the moving section boundary before reading any money, never the repeated presentation rows. */
 export async function readIntercompanySheetSource(baseline:MirrorBaseline,options:Options={}):Promise<IntercompanySheetRaw>{
  const source=target(baseline);
  return withSheetClient(options,async request=>{
@@ -162,47 +168,67 @@ export async function readIntercompanySheetSource(baseline:MirrorBaseline,option
   if(!Array.isArray(metadata?.sheets))return fail('tab_changed');
   const sheets=metadata.sheets.map(value=>object(object(value)?.properties)),sources=sheets.filter(sheet=>sheet?.sheetId===source.sourceGid),mirrors=sheets.filter(sheet=>sheet?.sheetId===source.mirrorGid);
   const original=sources[0],mirror=mirrors[0],sourceGrid=object(original?.gridProperties),mirrorGrid=object(mirror?.gridProperties);
-  if(sources.length!==1||mirrors.length!==1||typeof original?.title!=='string'||!original.title||mirror?.title!==source.name||typeof sourceGrid?.rowCount!=='number'||sourceGrid.rowCount<70||typeof sourceGrid.columnCount!=='number'||sourceGrid.columnCount<9||typeof mirrorGrid?.rowCount!=='number'||mirrorGrid.rowCount<10000||typeof mirrorGrid.columnCount!=='number'||mirrorGrid.columnCount<9)return fail('tab_changed');
+  if(sources.length!==1||mirrors.length!==1||typeof original?.title!=='string'||!original.title||mirror?.title!==source.name||typeof sourceGrid?.rowCount!=='number'||!Number.isSafeInteger(sourceGrid.rowCount)||sourceGrid.rowCount<49||typeof sourceGrid.columnCount!=='number'||sourceGrid.columnCount<9||typeof mirrorGrid?.rowCount!=='number'||mirrorGrid.rowCount<10000||typeof mirrorGrid.columnCount!=='number'||mirrorGrid.columnCount<9)return fail('tab_changed');
   const range=(name:string,cells:string)=>`'${name.replace(/'/g,"''")}'!${cells}`;
-  const sourceRange=range(original.title,`A1:I${Math.min(170,sourceGrid.rowCount)}`),mirrorRange=range(source.name,'A1:I10000');
+  const headings=range(original.title,`A1:A${sourceGrid.rowCount}`);
+  const titles=object(await request(`${API}/${source.id}/values/${encodeURIComponent(headings)}?valueRenderOption=FORMULA`));
+  const end=intercompanyManualEnd(matrix(titles?.values,sourceGrid.rowCount));
+  if(end===null)return fail('headers_changed');
+  const sourceRange=range(original.title,`A1:I${end}`),mirrorRange=range(source.name,'A1:I10000');
   const query=new URLSearchParams({valueRenderOption:'FORMULA'});query.append('ranges',sourceRange);query.append('ranges',mirrorRange);
   const formulaReply=object(await request(`${API}/${source.id}/values:batchGet?${query}`));
   if(!Array.isArray(formulaReply?.valueRanges)||formulaReply.valueRanges.length!==2)return fail('verification');
-  const sourceFormulas=matrix(object(formulaReply.valueRanges[0])?.values,170),mirrorValues=matrix(object(formulaReply.valueRanges[1])?.values,10000);
+  const sourceFormulas=matrix(object(formulaReply.valueRanges[0])?.values,end),mirrorValues=matrix(object(formulaReply.valueRanges[1])?.values,10000);
   const effective=object(await request(`${API}/${source.id}/values/${encodeURIComponent(sourceRange)}?valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=SERIAL_NUMBER`));
-  const sourceValues=matrix(effective?.values,170);
+  const sourceValues=matrix(effective?.values,end);
+  if(manualEnd({sourceValues,sourceFormulas})!==end)return fail('source_changed');
   if(!sameRow(mirrorValues[0] as Cell[]??[],[...INTERCOMPANY_MIRROR_HEADERS]))return fail('headers_changed');
   const raw={sourceTitle:original.title,sourceGid:String(source.sourceGid),mirrorTitle:source.name,mirrorGid:String(source.mirrorGid),sourceValues,sourceFormulas,mirrorValues,capturedAt:new Date((options.now??Date.now)()).toISOString()};
   return {...raw,fingerprint:rawFingerprint(raw)};
  });
 }
 
-function stampComparison(raw:IntercompanySheetRaw,writes:IntercompanyIdentifierWrite[]){
- const normalize=(matrix:IntercompanySheetCell[][])=>Array.from({length:70},(_,index)=>{
-  const row=Array.from({length:9},(_,column)=>matrix[index]?.[column]??null);
-  if(index===46||writes.some(write=>write.row===index+1))row[7]=null;
+// Compare the whole bounded snapshot except the exact cells a write is allowed to change.
+function maskedRows(matrix:IntercompanySheetCell[][],masks:Map<number,number[]>){
+ return matrix.map((cells,index)=>{
+  const columns=masks.get(index+1);
+  if(!columns)return cells;
+  const row=Array.from({length:9},(_,column)=>cells[column]??null);
+  for(const column of columns)row[column]=null;
   return row;
  });
+}
+const identifierIndex=(write:IntercompanyIdentifierWrite)=>write.column==='I'?8:7;
+function stampComparison(raw:IntercompanySheetRaw,writes:IntercompanyIdentifierWrite[]){
+ const masks=new Map(writes.map(write=>[write.row,[identifierIndex(write)]]));
+ masks.set(47,[7]);
+ const normalize=(matrix:IntercompanySheetCell[][])=>maskedRows(matrix,masks);
  return JSON.stringify({sourceValues:normalize(raw.sourceValues),sourceFormulas:normalize(raw.sourceFormulas),mirrorValues:raw.mirrorValues});
 }
 
-/** Writes only missing persistent IDs in H; never changes financial cells or summary formulas. */
+/** Write only missing IDs. Use I instead of H for rows where H already contains a memo. */
 export async function stampIntercompanySourceIdentifiers(baseline:MirrorBaseline,raw:IntercompanySheetRaw,writes:IntercompanyIdentifierWrite[],options:Options={}):Promise<IntercompanySheetRaw>{
  if(writes.length===0)return raw;
- if(writes.length>23||new Set(writes.map(write=>write.row)).size!==writes.length||new Set(writes.map(write=>write.value)).size!==writes.length||writes.some(write=>!Number.isInteger(write.row)||write.row<48||write.row>70||!(/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(write.value)||/^source-row-(?:4[89]|5[0-5])$/.test(write.value))||write.expectedRow.length!==9))return fail('invalid_entry');
+ const end=manualEnd(raw);
+ if(writes.length>end-48||new Set(writes.map(write=>write.row)).size!==writes.length||new Set(writes.map(write=>write.value)).size!==writes.length||writes.some(write=>!Number.isInteger(write.row)||write.row<48||write.row>=end||!['H','I'].includes(write.column??'H')||!(/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(write.value)||/^source-row-(?:4[89]|5[0-5])$/.test(write.value))||write.expectedRow.length!==9))return fail('invalid_entry');
  const source=target(baseline),before=await readIntercompanySheetSource(baseline,options);
  if(before.sourceTitle!==raw.sourceTitle||stampComparison(before,writes)!==stampComparison(raw,writes))return fail('source_changed');
- const header=before.sourceValues[46]?.[7];if(header!=null&&header!==''&&header!==SOURCE_ID_HEADER)return fail('headers_changed');
+ const header=before.sourceValues[46]?.[7];
+ if((header??'')!==(before.sourceFormulas[46]?.[7]??'')||header!=null&&header!==''&&header!==SOURCE_ID_HEADER)return fail('headers_changed');
  const pending=writes.filter(write=>{
   const row=Array.from({length:9},(_,index)=>before.sourceValues[write.row-1]?.[index]??null);
-  if(JSON.stringify(row.slice(0,7))!==JSON.stringify(write.expectedRow.slice(0,7))||row[8]!==write.expectedRow[8])return fail('source_changed');
-  if(row[7]===write.value)return false;if(row[7]!==null&&row[7]!=='')return fail('row_conflict');return true;
+  const column=identifierIndex(write);
+  if(row.some((cell,index)=>index!==column&&cell!==write.expectedRow[index]))return fail('source_changed');
+  if((row[column]??'')!==(before.sourceFormulas[write.row-1]?.[column]??''))return fail('row_conflict');
+  if(row[column]===write.value)return false;
+  if(row[column]!==null&&row[column]!=='')return fail('row_conflict');
+  return true;
  });
  if(pending.length===0)return before;
  const range=(cells:string)=>`'${before.sourceTitle.replace(/'/g,"''")}'!${cells}`;
- await withSheetClient(options,request=>request(`${API}/${source.id}/values:batchUpdate`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({valueInputOption:'RAW',data:[...(!header?[{range:range('H47'),majorDimension:'ROWS',values:[[SOURCE_ID_HEADER]]}]:[]),...pending.map(write=>({range:range(`H${write.row}`),majorDimension:'ROWS',values:[[write.value]]}))]})}));
+ await withSheetClient(options,request=>request(`${API}/${source.id}/values:batchUpdate`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({valueInputOption:'RAW',data:[...(!header?[{range:range('H47'),majorDimension:'ROWS',values:[[SOURCE_ID_HEADER]]}]:[]),...pending.map(write=>({range:range(`${write.column??'H'}${write.row}`),majorDimension:'ROWS',values:[[write.value]]}))]})}));
  const after=await readIntercompanySheetSource(baseline,options);
- if(stampComparison(before,writes)!==stampComparison(after,writes)||writes.some(write=>after.sourceValues[write.row-1]?.[7]!==write.value)||after.sourceValues[46]?.[7]!==SOURCE_ID_HEADER)return fail('source_changed');
+ if(stampComparison(before,writes)!==stampComparison(after,writes)||[after.sourceValues,after.sourceFormulas].some(matrix=>writes.some(write=>matrix[write.row-1]?.[identifierIndex(write)]!==write.value)||matrix[46]?.[7]!==SOURCE_ID_HEADER))return fail('source_changed');
  return after;
 }
 
@@ -210,14 +236,14 @@ export type IntercompanySourceReconciliation={row:number;expectedRow:Intercompan
 /** A DB-leased, explicitly selected mirror edit may normalize only its linked source financial cells. */
 export async function reconcileIntercompanySourceRows(baseline:MirrorBaseline,raw:IntercompanySheetRaw,updates:IntercompanySourceReconciliation[],options:Options={}):Promise<IntercompanySheetRaw>{
  if(!updates.length)return raw;
- const source=target(baseline);
- if(updates.length>23||new Set(updates.map(update=>update.row)).size!==updates.length)return fail('invalid_entry');
+ const source=target(baseline),end=manualEnd(raw);
+ if(updates.length>end-48||new Set(updates.map(update=>update.row)).size!==updates.length)return fail('invalid_entry');
  const planned=updates.map(update=>{
   const timestamp=Date.parse(update.date+'T00:00:00Z'),from=baseline.businesses.find(party=>party.key===update.fromParty),to=baseline.businesses.find(party=>party.key===update.toParty);
-  if(!Number.isInteger(update.row)||update.row<48||update.row>70||update.expectedRow.length!==9||!/^\d{4}-\d{2}-\d{2}$/.test(update.date)||!Number.isFinite(timestamp)||new Date(timestamp).toISOString().slice(0,10)!==update.date||!from||!to||from.key===to.key||!Number.isSafeInteger(update.amount)||update.amount<=0||!['loan','repayment'].includes(update.kind))return fail('invalid_entry');
+  if(!Number.isInteger(update.row)||update.row<48||update.row>=end||update.expectedRow.length!==9||!/^\d{4}-\d{2}-\d{2}$/.test(update.date)||!Number.isFinite(timestamp)||new Date(timestamp).toISOString().slice(0,10)!==update.date||!from||!to||from.key===to.key||!Number.isSafeInteger(update.amount)||update.amount<=0||!['loan','repayment'].includes(update.kind))return fail('invalid_entry');
   const serial=timestamp/86400000+25569,label=update.kind==='loan'?'대여금':'대여금 상환';
   const oldKind=typeof update.expectedRow[6]==='string'?update.expectedRow[6]:'';
-  const kindValue=/^대여금(?:\s*상환)?(?:\s*[·;,].*)?$/.test(oldKind)?oldKind.replace(/^대여금(?:\s*상환)?/,label):label;
+  const kindValue=intercompanySourceKind(oldKind)===update.kind?oldKind:/^대여금(?:\s*상환)?(?:\s*[·;,].*)?$/.test(oldKind)?oldKind.replace(/^대여금(?:\s*상환)?/,label):label;
   return {...update,values:[serial,from.name,to.name,update.amount],kindValue};
  });
  const before=await readIntercompanySheetSource(baseline,options);
@@ -234,11 +260,8 @@ export async function reconcileIntercompanySourceRows(baseline:MirrorBaseline,ra
   attempted=true;
   await withSheetClient(options,request=>request(`${API}/${source.id}/values:batchUpdate`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({valueInputOption:'RAW',data:pending.flatMap(update=>[{range:range(`A${update.row}:D${update.row}`),majorDimension:'ROWS',values:[update.values]},{range:range(`G${update.row}`),majorDimension:'ROWS',values:[[update.kindValue]]}])})}));
   const after=await readIntercompanySheetSource(baseline,options);
-  const masked=(value:IntercompanySheetRaw)=>JSON.stringify({formulas:Array.from({length:70},(_,index)=>{
-   const row=Array.from({length:9},(_,column)=>value.sourceFormulas[index]?.[column]??null);
-   if(pending.some(update=>update.row===index+1))for(const column of [0,1,2,3,6])row[column]=null;
-   return row;
-  }),mirror:value.mirrorValues});
+  const masks=new Map(pending.map(update=>[update.row,[0,1,2,3,6]]));
+  const masked=(value:IntercompanySheetRaw)=>JSON.stringify({formulas:maskedRows(value.sourceFormulas,masks),mirror:value.mirrorValues});
   if(masked(before)!==masked(after)||pending.some(update=>!update.values.every((value,index)=>after.sourceValues[update.row-1]?.[index]===value)||after.sourceValues[update.row-1]?.[6]!==update.kindValue))return fail('source_changed');
   return after;
  }catch(error){if(error instanceof IntercompanySheetError)throw new IntercompanySheetError(error.code,attempted);throw new IntercompanySheetError('unavailable',attempted);}
@@ -247,13 +270,14 @@ export async function reconcileIntercompanySourceRows(baseline:MirrorBaseline,ra
 /** Repairs only previously verified source C/D formulas using explicit native UUID identity. */
 export async function normalizeIntercompanySourceFormulas(baseline:MirrorBaseline,raw:IntercompanySheetRaw,parsed:IntercompanySheetSource,linkedIds:ReadonlySet<string>,options:Options={}):Promise<IntercompanySheetRaw>{
  if(parsed.issues.length||parsed.fingerprint!==raw.fingerprint||parsed.historicalBasePairs.length===0)return fail('verification');
- const source=target(baseline),sheet=`'${raw.mirrorTitle.replace(/'/g,"''")}'!`;
+ const source=target(baseline),sheet=`'${raw.mirrorTitle.replace(/'/g,"''")}'!`,end=manualEnd(raw);
+ if(parsed.sourceRows.some(row=>!Number.isInteger(row.row)||row.row<48||row.row>=end)||parsed.historicalBasePairs.some(pair=>!Number.isInteger(pair.row)||pair.row<9||pair.row>44))return fail('verification');
  const planned=parsed.historicalBasePairs.map(pair=>{
   const formula=(forward:boolean)=>{
    const a=forward?`A${pair.row}`:`B${pair.row}`,b=forward?`B${pair.row}`:`A${pair.row}`,from=forward?pair.business_a:pair.business_b,to=forward?pair.business_b:pair.business_a,base=forward?pair.base_a_expression??String(pair.a_to_b):pair.base_b_expression??String(pair.b_to_a);
-   let value=`=(${base}+SUMIFS($D$48:$D$70,$B$48:$B$70,${a},$C$48:$C$70,${b}))+SUMIFS(${sheet}$E$2:$E$10000,${sheet}$C$2:$C$10000,${a},${sheet}$D$2:$D$10000,${b},${sheet}$G$2:$G$10000,"정상")`;
+   let value=`=(${base}+${intercompanyManualSum(end,a,b)})+SUMIFS(${sheet}$E$2:$E$10000,${sheet}$C$2:$C$10000,${a},${sheet}$D$2:$D$10000,${b},${sheet}$G$2:$G$10000,"정상")`;
    for(const row of parsed.sourceRows.filter(row=>row.fromParty===from&&row.toParty===to)){
-    const column=row.nativeId&&linkedIds.has(row.nativeId)?'E':linkedIds.has(row.id)&&/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(row.id)?'H':null;
+    const column=row.nativeId&&linkedIds.has(row.nativeId)?'E':linkedIds.has(row.id)&&/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(row.id)?row.idColumn??'H':null;
     if(column)value+='-'+intercompanySourceDedupFormula(row.row,raw.mirrorTitle,column);
    }
    return value;
@@ -262,17 +286,15 @@ export async function normalizeIntercompanySourceFormulas(baseline:MirrorBaselin
  }).filter(update=>update.values.some((value,index)=>raw.sourceFormulas[update.row-1]?.[index+2]!==value));
  if(!planned.length)return raw;
  const before=await readIntercompanySheetSource(baseline,options);
- if(before.fingerprint!==raw.fingerprint)return fail('source_changed');
+ if(before.fingerprint!==raw.fingerprint||before.sourceTitle!==raw.sourceTitle)return fail('source_changed');
  const range=(row:number)=>`'${before.sourceTitle.replace(/'/g,"''")}'!C${row}:D${row}`;
  let attempted=false;
  try{
   attempted=true;
   await withSheetClient(options,request=>request(`${API}/${source.id}/values:batchUpdate`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({valueInputOption:'USER_ENTERED',data:planned.map(update=>({range:range(update.row),majorDimension:'ROWS',values:[update.values]}))})}));
   const after=await readIntercompanySheetSource(baseline,options);
-  const masked=(value:IntercompanySheetRaw)=>JSON.stringify({formulas:Array.from({length:70},(_,index)=>{
-   const row=Array.from({length:9},(_,column)=>value.sourceFormulas[index]?.[column]??null);
-   if(planned.some(update=>update.row===index+1)){row[2]=null;row[3]=null;}return row;
-  }),mirror:value.mirrorValues});
+  const masks=new Map(planned.map(update=>[update.row,[2,3]]));
+  const masked=(value:IntercompanySheetRaw)=>JSON.stringify({formulas:maskedRows(value.sourceFormulas,masks),mirror:value.mirrorValues});
   if(masked(before)!==masked(after)||planned.some(update=>update.values.some((value,index)=>after.sourceFormulas[update.row-1]?.[index+2]!==value)))return fail('source_changed');
   return after;
  }catch(error){if(error instanceof IntercompanySheetError)throw new IntercompanySheetError(error.code,attempted);throw new IntercompanySheetError('unavailable',attempted);}

@@ -42,6 +42,11 @@ test('전체 저장 결과와 변경없음 건수를 반환하고 실행 임대�
  assert.equal(r.status,200);assert.deepEqual(body.summary,{added:0,updated:0,unchanged:2,basisUpdated:0,syncedAt:'2020-10-21T00:05:00Z'});assert.equal(body.register.entries.length,1);assert.equal(body.register.sheet_sync!.rows.length,2);assert.equal(body.register.baseline!.as_of,'2020-10-20');assert.equal(f.counts().writes,1);assert.match(r.headers.get('cache-control')??'',/no-store/);
  const apply=f.calls.find(c=>c.name==='fd_apply_intercompany_sheet_sync')!;assert.equal(apply.args!.p_token,ids.token);assert.equal(apply.args!.p_expected_native_hash,'synthetic-native');assert.equal(apply.args!.p_expected_baseline_hash,'synthetic-baseline');assert.equal((apply.args!.p_amendments as unknown[]).length,1);assert.equal(f.calls.at(-1)?.name,'fd_end_intercompany_sheet_sync');
 });
+test('순증감만 같고 양방향 금액이 다르면 저장 전에 원본 합계 행을 알린다',async()=>{
+ const f=fixture();f.raw.sourceValues[8][2]=1310;f.raw.sourceValues[8][3]=410;
+ const r=await f.handlers.POST(request()),body=await responseBody(r);
+ assert.equal(r.status,409);assert.equal(body.row,9);assert.match(body.error,/양방향/);assert.equal(f.counts().writes,0);
+});
 test('다른 작업의 활성 임대가 있으면 외부 시트를 읽지도 쓰지도 않는다',async()=>{
  const f=fixture({beginError:'INTERCOMPANY_SHEET_SYNC_BUSY'});assert.equal((await f.handlers.POST(request())).status,409);assert.equal(f.counts().providerCalls,0);assert.equal(f.counts().writes,0);
 });

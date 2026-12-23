@@ -8,6 +8,37 @@ import {ids,syntheticRegister,syntheticRaw,refreshSyntheticRaw,syntheticEntry} f
 const plan=(register:IntercompanyRegisterData,raw=syntheticRaw(register))=>planIntercompanySheetSync(register,parseIntercompanySheetSource(raw,register.baseline!),raw);
 const synced=(register:IntercompanyRegisterData,raw=syntheticRaw(register))=>({...register,sheet_sync:{...plan(register,raw).snapshot,revision:1,synced_at:'2020-10-21T00:03:00Z'}});
 
+test('수기 영역 확장 후 동일액 두 건과 보조 ID 메모를 보존하고 다음 동기화에서 같은 ID만 수정한다',()=>{
+ const value=syntheticRegister(),raw=syntheticRaw(value);
+ raw.sourceValues.splice(72,0,...Array.from({length:110},()=>[]));
+ const item=['2020-10-22','합성회사B','합성회사A',175,'','','대여금상환(완)'];
+ raw.sourceValues[81]=[...item,'메모',ids.source];
+ raw.sourceValues[181]=[...item,ids.second];
+ raw.sourceValues.push([...item,ids.native]); // Repeated presentation table below the heading.
+ const checked=(r:IntercompanyRegisterData)=>{
+  refreshSyntheticRaw(raw);
+  return planIntercompanySheetSync(r,parseIntercompanySheetSource(raw,r.baseline!),raw,{verifyTotals:true});
+ };
+ const first=checked(value);
+ assert.equal(first.summary.added,2);
+ const next={...value,sheet_sync:{...first.snapshot,revision:1,synced_at:''}};
+ assert.equal(buildIntercompanyRegister(next,[]).pairs[0].bToA,750);
+ assert.deepEqual(checked(next).summary,{added:0,updated:0,unchanged:4,basisUpdated:0});
+ raw.sourceValues[81][3]=170;
+ const edited=checked(next);
+ assert.equal(edited.summary.added,0);assert.equal(edited.summary.updated,1);
+ assert.equal(edited.snapshot.rows.find(r=>r.id===ids.source)?.amount,170);
+ raw.sourceValues[81][8]='';
+ assert.throws(()=>checked(next),/연동ID/);
+});
+test('서로 다른 두 수기 행이 E와 H에서 동일한 기록 탭 ID를 가리키면 보류한다',()=>{
+ const value=syntheticRegister(),raw=syntheticRaw(value);
+ raw.mirrorValues.push([ids.second,'2020-10-21','합성회사A','합성회사B',100,'대여금','정상',1,'']);
+ raw.sourceValues[55]=['2020-10-21','합성회사A','합성회사B',100,ids.second,'','대여금',ids.source];
+ raw.sourceValues[56]=['2020-10-21','합성회사A','합성회사B',100,'','','대여금',ids.second];
+ refreshSyntheticRaw(raw);assert.throws(()=>plan(value,raw),/중복/);
+});
+
 test('첫 동기화와 재동기화는 기존 누계를 다시 더하지 않고 등록과 원본을 한 번씩 표시한다',()=>{
  const value=syntheticRegister(),before=JSON.stringify(value),p=plan(value),model=buildIntercompanyRegister({...value,sheet_sync:{...p.snapshot,revision:1,synced_at:''}},[]);
  assert.deepEqual(p.summary,{added:0,updated:0,unchanged:2,basisUpdated:0});assert.equal(p.amendments.length,1);assert.equal(p.amendments[0].source_row_key,ids.native);assert.equal(model.pairs[0].aToB,1300);assert.equal(model.pairs[0].bToA,400);assert.equal(model.sourceAdditions.length,1);assert.equal(JSON.stringify(value),before);

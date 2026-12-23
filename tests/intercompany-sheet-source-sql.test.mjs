@@ -57,7 +57,7 @@ try{
  const snapshot={fingerprint:'synthetic-source-v1',through_date:'2020-10-22',mirrored_max_row:8,historical_base_pairs:[{business_a:'a',business_b:'b',a_to_b:450,b_to_a:100}],rows:[
   {id:'source-row-48',source_row:48,date:'2020-10-01',from_business:'a',to_business:'b',amount:50,kind:'loan',memo:'Original source',native_id:null},
   {id,source_row:56,date:'2020-10-10',from_business:'a',to_business:'b',amount:120,kind:'loan',memo:'Changed source',native_id:id},
-  {id:'independent-source',source_row:57,date:'2020-10-22',from_business:'a',to_business:'b',amount:100,kind:'loan',memo:'Distinct same-amount movement',native_id:null},
+  {id:'independent-source',source_row:172,date:'2020-10-22',from_business:'a',to_business:'b',amount:100,kind:'loan',memo:'Distinct same-amount movement',native_id:null},
   {id:'mirror-import',source_row:8,date:'2020-10-22',from_business:'b',to_business:'a',amount:30,kind:'repayment',memo:'Mirror-only source',native_id:null,origin:'mirror',voided:false},
  ]};
  const previous=[id,'2020-10-21','Synthetic A','Synthetic B',100,'대여금','정상',1,'Native memo'];
@@ -69,6 +69,7 @@ try{
  await denied(()=>apply(context,{...snapshot,rows:[...snapshot.rows,snapshot.rows[0]]},[amendment]),/INVALID_INTERCOMPANY_SYNC_ROW/);
  await denied(()=>apply(context,{...snapshot,rows:[...snapshot.rows,{...snapshot.rows[0],id:'same-physical-row'}]},[amendment]),/INVALID_INTERCOMPANY_SYNC_ROW/);
  await denied(()=>apply(context,{...snapshot,mirrored_max_row:7},[amendment]),/INVALID_INTERCOMPANY_SYNC_ROW/);
+ for(const source_row of [47,10001])await denied(()=>apply(context,{...snapshot,rows:snapshot.rows.map((r,i)=>i===2?{...r,source_row}:r)},[amendment]),/INVALID_INTERCOMPANY_SYNC_ROW/);
  await denied(()=>apply(context,{...snapshot,rows:snapshot.rows.filter(r=>r.id!=='source-row-48')},[amendment]),/INTERCOMPANY_SYNC_KEY_MISSING/);
  await denied(()=>apply(context,{...snapshot,rows:[{...snapshot.rows[0],id:null}]},[]),/INVALID_INTERCOMPANY_SYNC_ROW/);
  await denied(()=>apply(context,snapshot,[{...amendment,version:2}]),/INTERCOMPANY_SYNC_STALE/);
