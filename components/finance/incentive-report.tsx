@@ -167,36 +167,47 @@ function ReportWon({value}:{value:number|null}){
  return value===null?'자료 없음':<><FinancialValue value={amount(value)}/>원</>;
 }
 
+const hasTeamShares=(result:IncentiveSettlementResult)=>result.people.every(person=>person.teamShareBps!==undefined);
+
 function PersonalPayoutReport({result,teamBps}:{result:IncentiveSettlementResult;teamBps:number}){
  const {period,people,totals}=result;
+ const assigned=hasTeamShares(result);
  return <Panel title="개인별 지급 예상액" subtitle={`계약 기간 ${period.from} ~ ${period.to}`}>
-  <div className="incentive-table-scroll incentive-personal-table" role="region" tabIndex={0} aria-label="계약 기간 개인별 지급 예상 인센티브">
+  <div className="incentive-table-scroll incentive-personal-table" data-team-assigned={assigned||undefined} role="region" tabIndex={0} aria-label="계약 기간 개인별 지급 예상 인센티브">
    <table>
     <thead><tr>
      <th scope="col">대상</th>
-     <th scope="col">개인 인센티브</th>
+     {assigned?<><th scope="col">지급 예상액<small>개인 + 팀</small></th>
+      <th scope="col">개인분<small>배분 기준액 대비</small></th>
+      <th scope="col">팀 배분액<small>배분 기준액 대비</small></th></>:<th scope="col">개인 인센티브</th>}
      <th scope="col">월 급여<small>참고</small></th>
-     <th scope="col">계약 비율<small>참고</small></th>
+     {!assigned&&<th scope="col">계약 비율<small>참고</small></th>}
     </tr></thead>
     <tbody>{people.map(person=><tr key={person.id}>
      <th scope="row"><FinancialText value={person.label}/></th>
-     <td><strong><ReportWon value={person.personalAmount}/></strong></td>
+     <td><strong><ReportWon value={person.totalAmount}/></strong></td>
+     {person.teamShareBps!==undefined&&<>
+      <td><ReportWon value={person.personalAmount}/><small><FinancialValue value={percent(person.personalBps)}/></small></td>
+      <td><ReportWon value={person.teamAmount}/><small><FinancialValue value={percent(person.teamShareBps)}/></small></td>
+     </>}
      <td>{person.monthlySalary===undefined?'미등록':<ReportWon value={person.monthlySalary}/>}</td>
-     <td><FinancialValue value={percent(person.personalBps)}/></td>
+     {!assigned&&<td><FinancialValue value={percent(person.personalBps)}/></td>}
     </tr>)}</tbody>
     <tfoot><tr>
-     <th scope="row">개인 지급 예상 합계</th>
-     <td><strong><ReportWon value={totals.personalTotal}/></strong></td>
-     <td colSpan={2}/>
+     <th scope="row">{assigned?'합계':'개인 지급 예상 합계'}</th>
+     <td><strong><ReportWon value={assigned?totals.totalAllocation:totals.personalTotal}/></strong></td>
+     {assigned?<><td><ReportWon value={totals.personalTotal}/></td>
+      <td><ReportWon value={totals.teamPoolAmount}/><small><FinancialValue value={percent(teamBps)}/></small></td>
+      <td/></>:<td colSpan={2}/>}
     </tr></tfoot>
    </table>
   </div>
-  <div className="incentive-panel-body incentive-team-total">
+  {!assigned&&<div className="incentive-panel-body incentive-team-total">
    <div>
     <div>팀 전체 재원<small>개인 배분 미정 · 계약 비율 <FinancialValue value={percent(teamBps)}/></small></div>
     <strong><ReportWon value={totals.teamPoolAmount}/></strong>
    </div>
-  </div>
+  </div>}
  </Panel>;
 }
 
@@ -251,7 +262,7 @@ function MonthlyAllocationReport({result,amountsVisible}:{result:IncentiveSettle
       {months.map(month=><MonthlyAllocationCell key={month.month} change={month.personal[index].change} amountsVisible={amountsVisible}/>)}
      </tr>)}
     </tbody>
-    <tfoot><tr><th scope="row">팀 재원 증감</th>
+    <tfoot><tr><th scope="row">팀 재원 증감{hasTeamShares(result)&&<small>개인별 금액에 포함</small>}</th>
      {months.map(month=><MonthlyAllocationCell key={month.month} change={month.team.change} amountsVisible={amountsVisible}/>)}
     </tr></tfoot>
    </table>

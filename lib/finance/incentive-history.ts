@@ -47,7 +47,7 @@ type HistoryAdjustment=IncentiveAdjustment&{classification:'insurance-advance'|n
 
 export type IncentiveHistoryEstimate=Pick<IncentiveSettlementResult['totals'],
   'revenue'|'eligibleCosts'|'profit'|'distributableBase'|'teamPoolAmount'|'totalAllocation'> & {
-  people:Pick<IncentiveSettlementResult['people'][number],'id'|'label'|'personalAmount'>[];
+  people:(Pick<IncentiveSettlementResult['people'][number],'id'|'label'|'personalAmount'>&{totalAmount?:number|null})[];
 };
 
 export type IncentiveHistoryRow={
@@ -164,7 +164,9 @@ function rowChanges(id:string,before:SettlementRow|undefined,after:SettlementRow
 function estimateSnapshot(result:IncentiveSettlementResult):IncentiveHistoryEstimate{
   const {revenue,eligibleCosts,profit,distributableBase,teamPoolAmount,totalAllocation}=result.totals;
   return {revenue,eligibleCosts,profit,distributableBase,teamPoolAmount,totalAllocation,
-    people:result.people.map(({id,label,personalAmount})=>({id,label,personalAmount})),
+    people:result.people.map(({id,label,personalAmount,teamShareBps,totalAmount})=>({
+      id,label,personalAmount,...(teamShareBps===undefined?{}:{totalAmount}),
+    })),
   };
 }
 

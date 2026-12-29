@@ -53,6 +53,16 @@ test('저장된 기준액과 개별 추가 내역을 대조하고 현재 조건�
   assert.doesNotMatch(JSON.stringify(result),/monthlySalary|beforeRows|afterRows|actor/);
 });
 
+test('배분이 정해진 계약의 변경 이력은 각 시점에 개인분과 팀 배분액을 한 번씩 합산한다',()=>{
+  const raw=book([sourceRow()],[sourceRow({eligibleCosts:500})]);
+  const [entry]=projectIncentiveHistory({...raw,period:{...period,people:[{...period.people[0],teamShareBps:2000}]}}).revisions;
+  assert.equal(entry.before.people[0].totalAmount,230);
+  assert.equal(entry.before.people[0].personalAmount,128);
+  assert.equal(entry.after.people[0].totalAmount,entry.after.totalAllocation);
+  assert.equal(entry.after.people[0].totalAmount,135);
+  assert.doesNotMatch(JSON.stringify(entry),/monthlySalary/);
+});
+
 test('기존 이력이 없는 쪽은 미입력으로 두고 기존 형식의 행도 읽는다',()=>{
   const legacy=sourceRow({revenueBasis:undefined,adjustments:undefined,revenue:'200',eligibleCosts:30});
   const [entry]=projectIncentiveHistory(book([],[legacy])).revisions;

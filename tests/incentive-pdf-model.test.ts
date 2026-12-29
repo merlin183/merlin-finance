@@ -81,15 +81,53 @@ test('개인 PDF에는 선택된 대상자의 정보와 공통 일정만 포함�
    missingRanges: [{from: '2028-02-01', to: '2028-02-29'}],
    hasDrafts: true,
   },
-  person: {label: '합성 담당 가', monthlySalary: 1234567, personalBps: 1250, personalAmount: 736, teamAmount: null},
+  person: {label: '합성 담당 가', monthlySalary: 1234567, personalBps: 1250, personalAmount: 736, teamAmount: null, totalAmount: 736},
  });
  const secondReport = makeReport({mode: 'individual', personId: 'demo-person-b'});
  assert.equal(secondReport.mode, 'individual');
  assert.deepEqual(secondReport.person, {
-  label: '합성 담당 나', monthlySalary: 8765432, personalBps: 7750, personalAmount: 4565, teamAmount: null,
+  label: '합성 담당 나', monthlySalary: 8765432, personalBps: 7750, personalAmount: 4565, teamAmount: null, totalAmount: 4565,
  });
  assert.doesNotMatch(JSON.stringify(secondReport), /합성 담당 가|1234567|demo-person|합성 급여 증빙|합성 비공개/);
  assert.throws(() => makeReport({mode: 'individual', personId: 'invalid-selection'}), /정산 대상자/);
+});
+
+test('팀 배분을 개인별 예상액에 한 번만 더하고 0% 대상자와 미배정자를 구분한다', () => {
+ const assigned: IncentivePeriod = {
+  ...period,
+  people: [
+   {...period.people[0], teamShareBps: 725},
+   {...period.people[1], personalBps: 2750, teamShareBps: 275},
+   {id: 'demo-person-c', label: '합성 담당 다', monthlySalary: 2468123, personalBps: 5000, teamShareBps: 0},
+  ],
+  rows: [{...row, revenue: '1000000', eligibleCosts: 100000, adjustments: [], revenueBasis: undefined}],
+ };
+ const admin = makeReport({mode: 'admin'}, assigned);
+ assert.equal(admin.mode, 'admin');
+ assert.equal(admin.totals.teamPoolAmount, 72000);
+ assert.equal(admin.totals.totalAllocation, 720000);
+ assert.deepEqual(admin.people.map(p => [p.teamShareBps, p.personalAmount, p.teamAmount, p.totalAmount]), [
+  [725, 90000, 52200, 142200], [275, 198000, 19800, 217800], [0, 360000, 0, 360000],
+ ]);
+ for (const p of admin.people) {
+  const recipient = makeReport({mode: 'individual', personId: p.id}, assigned);
+  assert.equal(recipient.mode, 'individual');
+  assert.deepEqual(recipient.person, {
+   label: p.label, monthlySalary: p.monthlySalary, personalBps: p.personalBps, personalAmount: p.personalAmount,
+   teamShareBps: p.teamShareBps, teamAmount: p.teamAmount, totalAmount: p.totalAmount,
+  });
+  assert.doesNotMatch(JSON.stringify(recipient), /demo-person|합성 비공개|합성 급여 증빙|teamPoolAmount|teamBps|totalAllocation|personalTotal/);
+  for (const other of admin.people.filter(other => other.id !== p.id)) {
+   for (const confidential of [other.label, other.monthlySalary, other.totalAmount]) {
+    assert.equal(JSON.stringify(recipient).includes(String(confidential)), false);
+   }
+  }
+ }
+ const missing = makeReport({mode: 'individual', personId: 'demo-person-c'}, {...assigned, rows: []});
+ assert.equal(missing.mode, 'individual');
+ assert.equal(missing.person.teamShareBps, 0);
+ assert.equal(missing.person.teamAmount, null);
+ assert.equal(missing.person.totalAmount, null);
 });
 
 test('개인 PDF는 자료 없음과 0원 산출을 구분하고 표시 단계에서만 원 미만을 절삭한다', () => {

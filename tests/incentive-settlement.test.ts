@@ -85,6 +85,49 @@ test('전체 정산 기간의 손실 구간도 누적 Q에 포함하고 개인�
  assert.equal(result.coverage.reviewedThrough,'2028-03-31');assert.equal(result.coverage.totalDays,91);
 });
 
+test('팀 재원을 한 번만 나누며 월별 증감 합은 손실 후에도 각 대상자의 지급 예상액과 같다',()=>{
+ const people=[
+  {...period().people[0],teamShareBps:750},{...period().people[1],teamShareBps:500},
+  {id:'person-c',label:'합성 담당 C',personalBps:1000,teamShareBps:0},
+ ];
+ const setup=period({people,rows:[
+  sourceRow({id:'first',revenue:'500',eligibleCosts:250}),
+  sourceRow({id:'next',from:'2028-02-01',to:'2028-02-29',revenue:'0',eligibleCosts:300}),
+  sourceRow({id:'last',from:'2028-03-01',to:'2028-03-31',revenue:'110',eligibleCosts:0}),
+ ]});
+ const result=calculateIncentiveSettlement(freeze(setup));
+ assert.deepEqual(result.people.map(p=>[p.personalAmount,p.teamAmount,p.totalAmount]),[[9,3,12],[5,2,7],[4,0,4]]);
+ assert.equal(result.totals.personalTotal,18);
+ assert.equal(result.totals.teamPoolAmount,5);
+ assert.equal(result.totals.totalAllocation,23);
+ for(const [i,person] of result.people.entries()){
+  assert.equal(result.monthlyAllocations[1].personal[i].cumulative,'0');
+  assert.equal(result.monthlyAllocations.reduce((sum,row)=>sum+Number(row.personal[i].change),0),person.totalAmount);
+ }
+ for(const month of result.monthlyAllocations){
+  assert.equal(month.personal.reduce((sum,p)=>sum+Number(p.change),0),Number(month.total.change));
+ }
+ const empty=calculateIncentiveSettlement({...setup,rows:[]});
+ assert.ok(empty.people.every(p=>p.teamAmount===null&&p.totalAmount===null));
+});
+
+test('불완전한 팀 비율과 총액 불일치를 거절하고 모든 0% 및 원 단위 동률을 처리한다',()=>{
+ const [a,b]=period().people;
+ for(const people of [[{...a,teamShareBps:1250},b],[{...a,teamShareBps:1250},{...b,teamShareBps:1}],
+  [{...a,teamShareBps:625.5},{...b,teamShareBps:624.5}],[{...a,teamShareBps:0},{...b,teamShareBps:0}]]){
+  assert.equal(incentivePeriodSchema.safeParse(period({people})).success,false);
+ }
+ const zeros=calculateIncentiveSettlement(period({teamBps:0,people:[{...a,teamShareBps:0},{...b,teamShareBps:0}]}));
+ assert.ok(zeros.people.every(p=>p.teamAmount===0&&p.personalAmount===p.totalAmount));
+ const split=[{...b,teamShareBps:625},{...a,teamShareBps:625}];
+ for(const people of [split,[...split].reverse()]){
+  const result=calculateIncentiveSettlement(period({people,rows:[sourceRow({revenue:'12',eligibleCosts:0})]}));
+  assert.equal(result.totals.teamPoolAmount,1);
+  assert.equal(result.people.find(p=>p.id===a.id)?.teamAmount,1);
+  assert.equal(result.people.find(p=>p.id===b.id)?.teamAmount,0);
+ }
+});
+
 test('정산 손실은 0원 배분으로 제한하며 다음 정산 기간으로 임의 이월하지 않는다',()=>{
  const loss=calculateIncentiveSettlement(period({rows:[sourceRow({revenue:'9',eligibleCosts:15})]}));
  assert.equal(loss.totals.profit?.decimal,'-6');assert.equal(loss.totals.distributableBase?.decimal,'0');

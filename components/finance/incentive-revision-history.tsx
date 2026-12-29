@@ -94,11 +94,13 @@ export function IncentiveHistoryEntry({revision,open}:{revision:IncentiveHistory
  const beforePeople=new Map(before.people.map(person=>[person.id,person]));
  const afterPeople=new Map(after.people.map(person=>[person.id,person]));
  const people=new Map([...beforePeople,...afterPeople]);
+ const assigned=after.people.some(person=>person.totalAmount!==undefined);
+ const payout=(person:typeof after.people[number]|undefined)=>person?.totalAmount??person?.personalAmount??null;
  const payoutChanges=Array.from(people,([id,person])=>({key:id,label:person.label,
-  before:beforePeople.get(id)?.personalAmount??null,after:afterPeople.get(id)?.personalAmount??null}));
+  before:payout(beforePeople.get(id)),after:payout(afterPeople.get(id))}));
  payoutChanges.push(
-  {key:'teamPoolAmount',label:'팀 전체 재원',before:before.teamPoolAmount,after:after.teamPoolAmount},
-  {key:'totalAllocation',label:'개인·팀 합계',before:before.totalAllocation,after:after.totalAllocation},
+  {key:'teamPoolAmount',label:assigned?'팀 재원 (개인별 금액에 포함)':'팀 전체 재원',before:before.teamPoolAmount,after:after.teamPoolAmount},
+  {key:'totalAllocation',label:assigned?'지급 예상액 합계':'개인·팀 합계',before:before.totalAllocation,after:after.totalAllocation},
  );
  return <details className="incentive-history-entry" open={open}>
   <summary>

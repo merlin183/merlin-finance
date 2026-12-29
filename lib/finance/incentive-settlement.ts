@@ -124,6 +124,8 @@ const periodFields=z.object({
  teamBps:bpsSchema,
  people:z.array(z.object({
   id:identitySchema,label:z.string().trim().min(1).max(100),personalBps:bpsSchema,
+  // Share of the distribution base already reserved in teamBps. Zero is an explicit assignment.
+  teamShareBps:bpsSchema.optional(),
   monthlySalary:moneySchema.optional(),
  }).strict()).min(1).max(100),
  rows:z.array(incentiveRowSchema).max(366),
@@ -146,12 +148,30 @@ function rowAmounts(row:IncentiveRow){
  }
  return {revenue:add(netRevenue,fraction(addedRevenue)),baseRevenue:netRevenue,originalRevenue,costs};
 }
+/** Apportion the existing whole-won pool. Stable IDs break equal remainders
+ * so reordering the same people cannot move a won between recipients. */
+function splitTeamPool(pool:bigint,period:IncentivePeriod):bigint[]|null{
+ if(period.people[0]?.teamShareBps===undefined)return null;
+ if(!period.teamBps||pool===ZERO)return period.people.map(()=>ZERO);
+ const divisor=BigInt(period.teamBps);
+ const shares=period.people.map(({id,teamShareBps},index)=>{
+  const weighted=pool*BigInt(teamShareBps??0);
+  return {id,index,whole:weighted/divisor,remainder:weighted%divisor};
+ });
+ const amounts=shares.map(share=>share.whole);
+ const extra=pool-amounts.reduce((sum,amount)=>sum+amount,ZERO);
+ shares.sort((a,b)=>Number(b.remainder-a.remainder)||(a.id<b.id?-1:a.id>b.id?1:0));
+ for(let i=0;i<Number(extra);i++)amounts[shares[i].index]+=ONE;
+ return amounts;
+}
 function distribution(profit:Fraction,period:IncentivePeriod){
  const distributableBase=profit.numerator>ZERO?multiply(profit,BigInt(period.basisBps),BPS):fraction(ZERO);
  const personal=period.people.map(person=>roundHalfUp(multiply(distributableBase,BigInt(person.personalBps),BPS)));
  const personalTotal=personal.reduce((sum,value)=>sum+value,ZERO);
  const teamPool=roundHalfUp(multiply(distributableBase,BigInt(period.teamBps),BPS));
- return {distributableBase,personal,personalTotal,teamPool,totalAllocation:personalTotal+teamPool};
+ const team=splitTeamPool(teamPool,period);
+ const payouts=personal.map((amount,index)=>amount+(team?.[index]??ZERO));
+ return {distributableBase,personal,personalTotal,teamPool,team,payouts,totalAllocation:personalTotal+teamPool};
 }
 function financials(period:IncentivePeriod){
  let revenue=fraction(ZERO),costs=ZERO;
@@ -177,6 +197,17 @@ export const incentivePeriodSchema=periodFields.superRefine((period,context)=>{
   people.add(person.id);allocatedBps+=person.personalBps;
  }
  if(allocatedBps>10000)issue(['people'],'개인 비율과 팀 전체 비율의 합은 100% 이하여야 합니다.');
+ const assigned=period.people.some(person=>person.teamShareBps!==undefined);
+ if(assigned){
+  if(period.people.some(person=>person.teamShareBps===undefined)){
+   issue(['people'],'팀 배분율은 0%인 대상자를 포함해 전원 입력해주세요.');
+   return;
+  }
+  if(period.people.reduce((sum,person)=>sum+(person.teamShareBps??0),0)!==period.teamBps){
+   issue(['people'],'대상자별 팀 배분율의 합은 팀 전체 비율과 일치해야 합니다.');
+   return;
+  }
+ }
  const ids=new Set<string>();
  const ordered=period.rows.map((row,index)=>({row,index})).sort((left,right)=>left.row.from.localeCompare(right.row.from)||left.row.to.localeCompare(right.row.to));
  let previousTo='';
@@ -190,7 +221,8 @@ export const incentivePeriodSchema=periodFields.superRefine((period,context)=>{
  // refinements can run after another non-fatal validation issue. Do not attempt
  // BigInt arithmetic on fractional, invalid or malformed values in that case.
  const arithmeticValid=Number.isSafeInteger(period.basisBps)&&Number.isSafeInteger(period.teamBps)
-  &&period.people.every(person=>Number.isSafeInteger(person.personalBps))
+  &&period.people.every(person=>Number.isSafeInteger(person.personalBps)
+   &&(person.teamShareBps===undefined||Number.isSafeInteger(person.teamShareBps)&&person.teamShareBps>=0))
   &&period.rows.every(row=>validDecimal(row.revenue)&&Number.isSafeInteger(row.eligibleCosts)
    &&(row.adjustments??[]).every(adjustment=>Number.isSafeInteger(adjustment.amount))
    &&(!row.revenueBasis||Number.isSafeInteger(row.revenueBasis.vatBps)&&row.revenueBasis.vatBps>=0));
@@ -234,7 +266,7 @@ function monthlyAllocations(period:IncentivePeriod,orderedRows:IncentiveRow[]):M
   const monthProfit=add(entry.revenue,fraction(-entry.costs));
   profit=add(profit,monthProfit);
   const current=distribution(profit,period);
-  const personal=current.personal.map((value,index)=>amounts(value,previous.personal[index]));
+  const personal=current.payouts.map((value,index)=>amounts(value,previous.payouts[index]));
   const team=amounts(current.teamPool,previous.teamPool),total=amounts(current.totalAllocation,previous.totalAllocation);
   previous=current;
   return {month,through:entry.through,rowIds:entry.rowIds,includesEarlierMonth:entry.includesEarlierMonth,
@@ -275,7 +307,7 @@ export type IncentiveSettlementResult={
  coverage:ReturnType<typeof sourceCoverage>;
  totals:{revenue:IncentiveExactAmount|null;eligibleCosts:number|null;profit:IncentiveExactAmount|null;
   distributableBase:IncentiveExactAmount|null;personalTotal:number|null;teamPoolAmount:number|null;totalAllocation:number|null};
- people:{id:string;label:string;personalBps:number;monthlySalary?:number;personalAmount:number|null;teamAmount:null;totalAmount:number|null}[];
+ people:(IncentivePeriod['people'][number]&{personalAmount:number|null;teamAmount:number|null;totalAmount:number|null})[];
  monthlyAllocations:MonthlyAllocation[];
  rows:{id:string;from:string;to:string;revenue:IncentiveExactAmount;eligibleCosts:number;
   baseRevenue:IncentiveExactAmount;baseEligibleCosts:number;profit:IncentiveExactAmount;
@@ -329,8 +361,8 @@ export function calculateIncentiveRevenueAttribution(rows:IncentiveSettlementRes
 }
 
 /** Management preview only. Uses the full selected period's Q=R-E, including
- * loss intervals. No cross-period carry, employee eligibility approval, team
- * allocation, actual payment or payroll accrual is inferred or performed. */
+ * loss intervals. Only explicit team assignments are included. No cross-period
+ * carry, employee eligibility approval, payment or payroll accrual is inferred. */
 export function calculateIncentiveSettlement(input:IncentivePeriod):IncentiveSettlementResult{
  const period=incentivePeriodSchema.parse(input);
  const coverage=sourceCoverage(period),totals=financials(period);
@@ -350,7 +382,8 @@ export function calculateIncentiveSettlement(input:IncentivePeriod):IncentiveSet
   },
   people:period.people.map((person,index)=>({
    ...person,personalAmount:hasData?checkedMoney(totals.personal[index]):null,
-   teamAmount:null,totalAmount:hasData?checkedMoney(totals.personal[index]):null,
+   teamAmount:hasData&&totals.team?checkedMoney(totals.team[index]):null,
+   totalAmount:hasData?checkedMoney(totals.payouts[index]):null,
   })),
   monthlyAllocations:monthlyAllocations(period,orderedRows),
   rows:orderedRows.map(row=>{

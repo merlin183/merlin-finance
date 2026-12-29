@@ -231,6 +231,15 @@ function individual(page: ReportPages, report: IndividualReport) {
   reportPeriod(page, report);
   page.heading('대상자');
   page.paragraph(person.label, {size: 16, bold: true, after: 9});
+  if (person.teamShareBps !== undefined) {
+    page.cards([{label: '지급 예상 인센티브 (개인 + 팀)', value: money(person.totalAmount)}]);
+    amountsTable(page, '개인 정산', [
+      line(`개인 배분액 (배분 기준액 × ${percent(person.personalBps)})`, money(person.personalAmount)),
+      line(`팀 배분액 (배분 기준액 × ${percent(person.teamShareBps)})`, money(person.teamAmount)),
+      line('월 급여 (참고)', money(person.monthlySalary, '미등록')),
+    ]);
+    return;
+  }
   page.cards([{label: '개인 인센티브', value: money(person.personalAmount)}]);
   amountsTable(page, '개인 정산', [
     line('월 급여 기준', money(person.monthlySalary, '미등록')),
@@ -254,16 +263,22 @@ function adminOverview(page: ReportPages, report: AdminReport) {
     {label: `배분 기준액 (양수 이익 × ${percent(report.basisBps)})`, value: money(totals.distributableBase)},
   ]);
   page.heading('개인별 인센티브');
+  const assigned = report.people.every(person => person.teamShareBps !== undefined);
+  const share = (value: Amount, bps: number): Cell => ({
+    ...amountCell(money(value)), detail: `기준액 × ${percent(bps)}`,
+  });
   page.table([
-    labelCell('대상'), amountCell('월 급여 기준'), amountCell('개인 비율'), amountCell('개인 배분액'), amountCell('팀 배분'),
+    labelCell('대상'), amountCell('월 급여 (참고)'), amountCell('개인 배분액'), amountCell('팀 배분액'), amountCell('지급 예상액'),
   ], report.people.map(person => [
-    labelCell(person.label), amountCell(money(person.monthlySalary, '미등록')), amountCell(percent(person.personalBps)),
-    amountCell(money(person.personalAmount)), amountCell(money(person.teamAmount, '미정')),
-  ]), [134, 111, 62, 113, contentWidth - 420], '개인별 인센티브');
+    labelCell(person.label), amountCell(money(person.monthlySalary, '미등록')),
+    share(person.personalAmount, person.personalBps),
+    person.teamShareBps === undefined ? amountCell('미정') : share(person.teamAmount, person.teamShareBps),
+    amountCell(money(person.totalAmount)),
+  ]), [83, 104, 106, 106, contentWidth - 399], '개인별 인센티브');
   amountsTable(page, '배분 합계', [
     line('개인 배분 소계', money(totals.personalTotal)),
-    line(`팀 배분 재원 (배분 기준액 × ${percent(report.teamBps)})`, money(totals.teamPoolAmount)),
-    line('개인 배분과 팀 배분 재원 합계', money(totals.totalAllocation)),
+    line(`${assigned ? '팀 배분 소계' : '팀 배분 재원'} (배분 기준액 × ${percent(report.teamBps)})`, money(totals.teamPoolAmount)),
+    line(assigned ? '지급 예상 인센티브 합계' : '개인 배분과 팀 배분 재원 합계', money(totals.totalAllocation)),
   ]);
   if (report.rows.length === 0) return;
   page.heading('귀속 기간별 산출');

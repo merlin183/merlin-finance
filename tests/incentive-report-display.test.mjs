@@ -106,6 +106,31 @@ test('개인별 지급 예상액을 먼저 표시하고 월별 증감을 합하�
  assert.doesNotMatch(hidden,/[+-](42|7|21|63|100),000|[+-](10|31),500|[346]00,000|1,000,000|123,456|56,000|84,000|10%|incentive-negative/);
 });
 
+test('배분이 정해지면 개인분과 팀 배분액을 한 번씩 합산하고 팀 비율 0%도 표시한다',()=>{
+ const input=period();
+ input.people[0].teamShareBps=750;
+ input.people[1].teamShareBps=250;
+ input.people.push({id:'person-c',label:'합성 구성원 C',personalBps:500,teamShareBps:0});
+ input.rows.push({...input.rows[0],id:'source-b',from:'2028-02-01',to:'2028-02-29',revenue:'0',eligibleCosts:100000});
+ const visible=render(views.IncentivePeriodReport,{period:input});
+ const [payout,monthly]=visible.split('<h2>월별 인센티브 증감</h2>');
+ assert.match(payout,/지급 예상액<small>개인 \+ 팀<\/small>.*개인분.*팀 배분액.*월 급여/);
+ assert.doesNotMatch(payout,/개인 배분 미정|incentive-team-total/);
+ const row=(name)=>payout.split(name+'</th>')[1].split('</tr>')[0];
+ assert.match(row('합성 구성원 A'),/^<td><strong>61,250원<\/strong><\/td><td>35,000원<small>10%<\/small><\/td><td>26,250원<small>7\.5%<\/small><\/td><td>123,456원/);
+ assert.match(row('합성 구성원 B'),/8,750원.*0원<small>0%.*8,750원<small>2\.5%/);
+ assert.match(row('합성 구성원 C'),/17,500원.*17,500원<small>5%.*0원<small>0%/);
+ assert.match(row('합계'),/87,500원.*52,500원.*35,000원<small>10%/);
+ assert.match(monthly,/합성 구성원 A.*?\+73,500.*?-12,250/);
+ assert.match(monthly,/팀 재원 증감<small>개인별 금액에 포함<\/small>.*?\+42,000.*?-7,000/);
+ const hidden=render(views.IncentivePeriodReport,{period:input},false);
+ assert.doesNotMatch(hidden,/61,250|35,000|26,250|8,750|17,500|87,500|52,500|123,456|73,500|12,250|42,000|7,000|\d%/);
+ assert.match(hidden,/data-financial-masked="true"/);
+ const empty=render(views.IncentivePeriodReport,{period:{...input,rows:[]}});
+ assert.match(empty,/합성 구성원 C<\/th><td><strong>자료 없음<\/strong><\/td><td>자료 없음<small>5%<\/small><\/td><td>자료 없음<small>0%/);
+ assert.doesNotMatch(empty,/개인 배분 미정|월별 인센티브 증감/);
+});
+
 test('정산 변경 이력은 KST와 저장 버전을 표시하고 금액이 바뀐 최근 항목을 먼저 펼친다',()=>{
  const revision=(version,savedAt,before,after,rows)=>({version,savedAt,before,after,rows});
  const estimate=(personal,team,total,eligibleCosts)=>({revenue:78001,eligibleCosts,profit:78001-eligibleCosts,distributableBase:null,

@@ -31,7 +31,9 @@ export type IncentiveIndividualPdfReport = ReportBase & {
   monthlySalary: number | null;
   personalBps: number;
   personalAmount: number | null;
+  teamShareBps?: number;
   teamAmount: number | null;
+  totalAmount: number | null;
  };
 };
 
@@ -89,7 +91,9 @@ export function buildIncentivePdfReport({
    monthlySalary: person.monthlySalary ?? null,
    personalBps: person.personalBps,
    personalAmount: person.personalAmount,
+   ...(person.teamShareBps === undefined ? {} : {teamShareBps: person.teamShareBps}),
    teamAmount: person.teamAmount,
+   totalAmount: person.totalAmount,
   },
  };
 }
