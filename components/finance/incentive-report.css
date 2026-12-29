@@ -1,6 +1,15 @@
 .incentive-report{--incentive-panel-inline:22px;display:grid;grid-template-columns:minmax(0,1fr);gap:18px;max-width:1440px}
 .incentive-report>.panel>.panel-head{padding-inline:var(--incentive-panel-inline)}
 .incentive-panel-body{min-width:0;padding:0 var(--incentive-panel-inline,22px) 18px}
+.incentive-pending li{display:grid;grid-template-columns:86px 64px minmax(0,1fr);align-items:baseline;gap:5px 12px;padding:8px 0;font-size:13px;line-height:1.55;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.incentive-pending li+li{border-top:1px solid var(--border)}
+.incentive-pending time{font-size:12px;color:var(--muted-foreground)}
+.incentive-pending .is-included,.incentive-pending .is-deferred{padding:2px 4px;border-radius:5px;text-align:center;font-size:11px;font-weight:600}
+.incentive-pending .is-included{color:var(--primary);background:color-mix(in srgb,var(--primary) 8%,transparent)}
+.incentive-pending .is-deferred{color:#8c5000;background:#fff2d8}
+.dark .incentive-pending .is-deferred{color:#ffd994;background:#423219}
+@media(max-width:640px){.incentive-pending li{grid-template-columns:auto 64px;justify-content:start}.incentive-pending li>span:last-child{grid-column:1/-1}}
+@media print{.incentive-report .incentive-pending{display:none}}
 .incentive-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.incentive-intro,.incentive-coverage,.incentive-editor-help{font-size:12px;line-height:1.65;color:var(--muted-foreground)}
 body:has(.incentive-pdf-dialog) [data-slot="dialog-overlay"]{background:var(--background);animation:none}
 .incentive-pdf-dialog[data-slot="dialog-content"]{width:min(860px,calc(100% - 24px));max-width:none;max-height:94dvh;overflow:auto;animation:none}

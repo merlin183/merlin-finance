@@ -50,6 +50,65 @@ test('비공개 월별 근거는 허가된 장부의 사업자, 기간, 행 및 
  }
 });
 
+test('저장된 입출금 대사는 기존 명세를 교체하고 별도 카드 비용은 한 번만 합산한다',()=>{
+ const ownerId='10000000-0000-4000-8000-000000000001';
+ const row=sourceRow({
+  source:'입출금 대사 · 합성 은행 원장\r\n토스 정산 | 1,100원\r\n비용 서비스 | 1,000원\r\n비용 수수료 | 30원',
+  revenue:'1100',revenueBasis:{kind:'gross-vat-inclusive',vatBps:1000},eligibleCosts:1030,
+  adjustments:[{id:'card',kind:'cost',amount:50,note:'합성 별도 카드'}],
+ });
+ const book=freeze({businessName:'합성 사업장',version:1,periods:[period({rows:[row]})]});
+ const old={group:'기타',label:'과거 합성 비용',amount:100,source:'합성 근거'};
+ const raw=JSON.stringify({ownerId,businessName:book.businessName,rows:[{
+  periodId:book.periods[0].id,rowId:row.id,from:row.from,to:row.to,
+  breakdown:{revenue:[],cost:[old],excludedCosts:[old],costAdjustmentGroups:[{id:'card',group:'기타',label:'과거'}]},
+ }]});
+ for(const env of [undefined,'invalid',raw]){
+  const attached=attachIncentiveBreakdowns(book,ownerId,env);
+  const result=calculateIncentiveSettlement(attached.periods[0]);
+  const item=result.rows[0];
+  assert.deepEqual(item.breakdown?.cost.map(line=>[line.group,line.amount]),[['서비스',1000],['수수료',30]]);
+  assert.equal(item.breakdown?.revenue[0].amount,1100);
+  assert.equal(item.breakdown?.excludedCosts,undefined);
+  assert.equal(item.breakdown?.costAdjustmentGroups,undefined);
+  assert.equal(item.revenueBreakdownDifference?.decimal,'0');
+  assert.equal(item.costBreakdownDifference,0);
+  assert.equal(calculateIncentiveRevenueAttribution(result.rows).toss?.decimal,'1000');
+  assert.equal(result.totals.eligibleCosts,1080);
+  assert.deepEqual(result.totals,calculateIncentiveSettlement(book.periods[0]).totals);
+ }
+ assert.equal(row.breakdown,undefined);
+ const changed={...book,periods:[period({rows:[{...row,eligibleCosts:1040}]})]};
+ assert.equal(attachIncentiveBreakdowns(changed,ownerId,raw).periods[0].rows[0].breakdown,undefined);
+});
+
+test('입출금 대사는 부가세 제외 소수 원본과 기준 비용이 정확히 일치할 때만 연결된다',()=>{
+ const source='입출금 대사 · 합성 자료\n토스 정산 | 3,500.0625원\n비용 통신비 | 250원';
+ const row=sourceRow({source,revenue:'3500.062500'});
+ const attach=(patch:Partial<IncentiveRow>)=>attachIncentiveBreakdowns({
+  businessName:'합성 사업장',version:1,periods:[period({rows:[{...row,...patch}]})],
+ },'synthetic',undefined).periods[0];
+ const result=calculateIncentiveSettlement(attach({}));
+ assert.equal(result.rows[0].breakdown?.revenueBaseChannel?.expectedSourceRevenue,row.revenue);
+ assert.equal(calculateIncentiveRevenueAttribution(result.rows).toss?.decimal,'3500.0625');
+ assert.equal(result.totals.revenue?.decimal,'3500.0625');
+ const large='9999999999999.123456';
+ const fullPrecision=source.replace('3,500.0625',large);
+ assert.ok(attach({source:fullPrecision,revenue:large}).rows[0].breakdown);
+ const invalid:Partial<IncentiveRow>[]=[
+  {source:fullPrecision,revenue:'9999999999999.123455'},
+  {source:source.replace('입출금 대사','일반 입력')},{source:source.replace('합성 자료','')},
+  {source:source.split('\n').slice(0,2).join('\n'),eligibleCosts:0},
+  {source:source+'\n비용 통신비 | 20원',eligibleCosts:270},{source:source+'\n비용 기타 | 0원'},
+  {source:source+'\n토스 정산 | 20원'},{source:source+'\n합계 250원'},
+  {source:source.replace('통신비','  ')},{source:source.replace('통신비','가'.repeat(81))},
+  {revenueBasis:{kind:'gross-vat-inclusive',vatBps:1000}},{revenue:'3500.062501'},{eligibleCosts:249},
+  ...['35,00.0625','03500.0625','3500.0625000','+3500.0625','3,500.06,25'].map(value=>({source:source.replace('3,500.0625',value)})),
+  ...['2,50','0250','250.00','2.5e2','-250'].map(value=>({source:source.replace('250원',value+'원')})),
+ ];
+ for(const patch of invalid)assert.equal(attach(patch).rows[0].breakdown,undefined,JSON.stringify(patch));
+});
+
 test('은행 거래만 선택한 초안은 비용에 합산하되 월 전체 기초가 입력된 것으로 보지 않는다',()=>{
  const row=sourceRow({
   id:INCENTIVE_BANK_DRAFT_PREFIX+'2028-01-01',source:INCENTIVE_BANK_DRAFT_SOURCE,

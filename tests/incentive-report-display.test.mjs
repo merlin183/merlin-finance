@@ -233,6 +233,47 @@ test('금액 숨김은 산출값·급여·비율·근거 메모를 함께 가리
  assert.equal(JSON.stringify(input),before);
 });
 
+test('명시한 확인 대기 항목만 월별로 분리하며 노출 제어와 기존 계산을 유지한다',()=>{
+ const input=period();
+ input.rows[0].note='본문 반영 보류 · 앞에 글자가 있는 메모\n반영 중 · ';
+ const ordinary=render(views.IncentivePeriodReport,{period:input});
+ assert.doesNotMatch(ordinary,/확인 대기/);
+ assert.match(ordinary,/본문 반영 보류 · 앞에 글자가 있는 메모/);
+ input.rows[0].note='원문 유지\r\n반영 중 · 합성 비용 25,432원\r\n반영 보류 · 합성 입금 31,547원\n추가 근거';
+ input.rows.push({...input.rows[0],id:'source-b',from:'2028-02-01',to:'2028-02-29',revenue:'0',eligibleCosts:0,note:'반영 보류 · 합성 출금 98,765원'});
+ const before=JSON.stringify(input);
+ const html=render(views.IncentivePeriodReport,{period:input});
+ const start=html.indexOf('<h2>확인 대기</h2>'),end=html.indexOf('<h2>월별 산출 내역</h2>');
+ assert.ok(start>html.indexOf('class="incentive-cards"')&&start<end);
+ const queue=html.slice(start,end);
+ assert.match(queue,/2028년 1월.*비용 포함.*합성 비용 25,432원.*반영 보류.*합성 입금 31,547원.*2028년 2월.*반영 보류.*합성 출금 98,765원/);
+ assert.match(html.slice(end),/원문 유지\n추가 근거/);
+ assert.doesNotMatch(html.slice(end),/25,432|31,547|98,765/);
+ assert.match(html.slice(0,start),/42,000원/);
+ const hidden=render(views.IncentivePeriodReport,{period:input},false);
+ assert.match(hidden,/확인 대기.*비용 포함.*반영 보류/);
+ assert.doesNotMatch(hidden,/25,432|31,547|98,765/);
+ const editor=render(views.IncentiveRowEditor,{editing:{period:input,version:1,row:input.rows[0]},onClose(){},onSaved(){}});
+ assert.match(editor,/반영 중 · 합성 비용 25,432원/);
+ assert.equal(JSON.stringify(input),before);
+});
+
+test('소수 순매출의 단일 월 근거는 추가 매출과 분리하고 변경된 원본에 예전 채널을 붙이지 않는다',()=>{
+ const input=period();
+ const source=input.rows[0];
+ delete source.revenueBasis;
+ source.revenue='123456.123456';
+ source.breakdown={cost:[],revenue:[],revenueBaseChannel:{channel:'toss',expectedSourceRevenue:source.revenue}};
+ source.adjustments=[{id:'add',kind:'revenue',amount:105,note:'추가분'}];
+ const show=(visible=true)=>render(breakdown.IncentiveMonthBreakdown,{row:settlement.calculateIncentiveSettlement(input).rows[0],kind:'revenue'},visible);
+ const html=show();
+ assert.match(html,/토스 매출<\/dt><dd>.*?123,456원/);
+ assert.match(html,/123,561원/);
+ assert.doesNotMatch(show(false),/123,456|123,561/);
+ source.revenue='123456.123457';
+ assert.doesNotMatch(show(),/토스 매출/);
+});
+
 test('원본 매출 수정은 부가세 포함 기준을 명시하고 금액 숨김 시 편집 원본을 노출하지 않는다',()=>{
  const input=period(),props={editing:{period:input,version:3,row:input.rows[0]},onClose(){},onSaved(){}};
  const visible=render(views.IncentiveRowEditor,props);

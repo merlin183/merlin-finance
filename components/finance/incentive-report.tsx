@@ -154,7 +154,8 @@ export function IncentiveRowEditor({editing,onClose,onSaved,onAccessDenied}:{edi
     <label>E 인정 비용 · 원<FinancialInput aria-label="인정 비용" inputMode="numeric" value={costs} onChange={event=>setCosts(event.target.value)}/></label>
     <label>자료 확인 상태<select aria-label="자료 확인 상태" value={status} onChange={event=>setStatus(event.target.value as IncentiveRow['status'])}><option value="draft">초안</option><option value="reviewed">자료 검토됨</option></select></label>
     <label>자료 출처<FinancialTextarea aria-label="정산 자료 출처" value={source} onChange={event=>setSource(event.target.value)} maxLength={500} rows={2}/></label>
-    <label>누락·확인 사항<FinancialTextarea aria-label="정산 누락 및 확인 사항" value={note} onChange={event=>setNote(event.target.value)} maxLength={2000} rows={3}/></label>
+    <label>누락·확인 사항<FinancialTextarea aria-label="정산 누락 및 확인 사항" aria-describedby="incentive-note-help" value={note} onChange={event=>setNote(event.target.value)} maxLength={2000} rows={3}/></label>
+    <p id="incentive-note-help" className="incentive-editor-help">줄 앞에 ‘반영 중 · ’ 또는 ‘반영 보류 · ’를 쓰면 확인 대기 목록에 표시됩니다. 메모는 계산에 영향을 주지 않습니다.</p>
    </fieldset>}
    {error&&<p className="incentive-error" role="alert"><FinancialText value={error}/></p>}
    {!amountsVisible&&<p className="incentive-editor-help">금액 표시를 켜면 수정·저장할 수 있습니다.</p>}
@@ -270,6 +271,18 @@ function MonthlyAllocationReport({result,amountsVisible}:{result:IncentiveSettle
  </Panel>;
 }
 
+// Only split explicitly marked notes for display. The editor and calculation use the original row.
+function splitReviewNote(note:string){
+ const pending:{included:boolean;text:string}[]=[];
+ const other=note.split(/\r?\n/).filter(line=>{
+  const match=/^(반영 중|반영 보류) · (.+)$/.exec(line);
+  if(!match||!match[2].trim())return true;
+  pending.push({included:match[1]==='반영 중',text:match[2].trim()});
+  return false;
+ });
+ return {pending,note:pending.length?other.join('\n').trim():note};
+}
+
 export function IncentivePeriodReport({period,version,onEdit,bankReview}:{period:IncentivePeriod;version?:number;onEdit?:(row?:IncentiveRow,mode?:EditMode)=>void;bankReview?:ReactNode}){
  const {amountsVisible}=useFinancialVisibility();
  const calculation=useMemo(()=>{try{return {result:calculateIncentiveSettlement(period),error:''};}catch{return {result:null,error:'정산 기간과 입력 자료를 확인해주세요.'};}},[period]);
@@ -277,6 +290,7 @@ export function IncentivePeriodReport({period,version,onEdit,bankReview}:{period
  if(!result)return <p className="incentive-error" role="alert">{calculation.error}</p>;
  const cards=[{key:'R',label:'매출 총액',value:result.totals.revenue,note:'귀속 매출 · 부가세 제외'},{key:'E',label:'비용 총액',value:result.totals.eligibleCosts,note:'인정 비용'},{key:'Q',label:'차감 후 이익',value:result.totals.profit,note:'R − E'},{key:'P',label:'배분 기준액',value:result.totals.distributableBase,note:null}];
  const sourceById=new Map(period.rows.map(row=>[row.id,row]));
+ const displayRows=result.rows.map(row=>({...row,...splitReviewNote(row.note)}));
  return <>
   <div className="incentive-period-heading">
    <p><time dateTime={period.from}>{period.from}</time> ~ <time dateTime={period.to}>{period.to}</time><span>지급 기준일 {period.paymentDueDate}</span></p>
@@ -301,11 +315,20 @@ export function IncentivePeriodReport({period,version,onEdit,bankReview}:{period
     <p>{card.note??<>양수 이익 × <FinancialValue value={percent(period.basisBps)}/></>}</p>
    </section>)}
   </div>
+  {displayRows.some(row=>row.pending.length>0)&&<Panel title="확인 대기" className="incentive-pending">
+   <ul className="incentive-panel-body">
+    {displayRows.flatMap(row=>row.pending.map((item,index)=><li key={`${row.id}:${index}`}>
+     <time dateTime={row.from.slice(0,7)}>{row.from.slice(0,4)}년 {Number(row.from.slice(5,7))}월</time>
+     <span className={item.included?'is-included':'is-deferred'}>{item.included?'비용 포함':'반영 보류'}</span>
+     <span><FinancialText value={item.text}/></span>
+    </li>))}
+   </ul>
+  </Panel>}
   <Panel title="월별 산출 내역" action={onEdit?<Button type="button" size="sm" disabled={!amountsVisible} onClick={()=>onEdit()}><Plus size={15}/>월별 내역 추가</Button>:undefined}>
    <div className="incentive-table-scroll incentive-monthly-table" role="region" tabIndex={0} aria-label="월별 정산 근거 내역">
     <table>
      <thead><tr><th scope="col">귀속 기간</th><th scope="col">매출 총액</th><th scope="col">비용 총액</th><th scope="col">차감 후 이익</th><th scope="col">자료 상태·근거</th>{onEdit&&<th scope="col">내역 관리</th>}</tr></thead>
-     <tbody>{result.rows.length?result.rows.map(row=><tr key={row.id}>
+     <tbody>{displayRows.length?displayRows.map(row=><tr key={row.id}>
       <th scope="row"><time dateTime={row.from}>{row.from}</time><small>~ {row.to}</small></th>
       <td><MonthlyIncentiveAmount kind="revenue" row={row}/></td>
       <td><MonthlyIncentiveAmount kind="cost" row={row}/></td>

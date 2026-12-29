@@ -92,6 +92,10 @@ export function IncentiveMonthBreakdown({row,kind}:{row:Month;kind:DetailKind}){
  const total = revenue?row.revenue:row.eligibleCosts;
  const base = revenue?row.baseRevenue:row.baseEligibleCosts;
  const lines = row.breakdown?.[kind]??[];
+ // A net-only source can have fractional won and no whole-won detail lines.
+ // Check the expected base through the same attribution path as the monthly table.
+ const baseChannel=revenue&&!lines.length&&row.breakdown?.revenueBaseChannel
+  ?calculateIncentiveRevenueAttribution([{...row,adjustments:[]}]) : null;
  const excludedCosts = revenue?[]:row.breakdown?.excludedCosts??[];
  const advanceLines = revenue?[]:row.adjustments.flatMap(item=>insuranceAdvanceLine(item)??[]);
  const adjustments = row.adjustments.filter(item=>item.kind===kind&&!isInsuranceAdvance(item));
@@ -114,7 +118,11 @@ export function IncentiveMonthBreakdown({row,kind}:{row:Month;kind:DetailKind}){
       <Fact label="분리한 부가세" value={row.vatDeduction}/>
      </>}
     </dl>
-   </>:<p className="incentive-breakdown-empty">기준 {label}의 세부 자료가 등록되지 않았습니다.</p>}
+   </>:baseChannel&&!baseChannel.unclassified?(
+    <dl className="incentive-breakdown-facts">
+     <Fact label={row.breakdown?.revenueBaseChannel?.channel==='toss'?'토스 매출':'토스 외 매출'} value={base}/>
+    </dl>
+   ):<p className="incentive-breakdown-empty">기준 {label}의 세부 자료가 등록되지 않았습니다.</p>}
   </section>
   {advanceLines.length>0&&<section className="incentive-breakdown-section" aria-label="4대보험 납부 전 반영">
    <CostGroups lines={advanceLines}/>
