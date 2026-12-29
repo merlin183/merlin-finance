@@ -162,6 +162,17 @@
 .cash-worksheet-heading .cash-plan-overview-detail{flex-shrink:0;padding:0 3px!important;font-size:10px!important;height:25px!important}
 .cash-worksheet-heading-actions .cash-worksheet-enlarge{gap:3px}
 .cash-worksheet-enlarge>svg{width:12px;height:12px}
+.cash-toss-sales{max-height:90px;overflow-y:auto;scrollbar-width:thin;overscroll-behavior-y:contain;margin:2px 0 6px;border-radius:5px;background:color-mix(in srgb,var(--primary) 5%,var(--card));font-size:11px;line-height:1.4;white-space:normal}
+.cash-toss-sales:focus-visible{outline:2px solid var(--primary);outline-offset:1px}
+.cash-toss-sales>div{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:1px 6px;min-height:30px;padding:4px 8px}
+.cash-toss-sales>div+div{border-top:1px solid var(--border)}
+.cash-toss-sales dt{font-weight:550;word-break:keep-all}
+.cash-toss-sales dt :is(time,span){display:inline-block;margin-left:5px;color:var(--muted-foreground);font-size:10px;font-weight:400}
+.cash-toss-sales dd{margin-left:auto;white-space:nowrap;color:var(--muted-foreground);font-weight:500}
+.cash-toss-sales strong{color:var(--primary);font-size:13px;font-weight:700;font-variant-numeric:tabular-nums}
+.cash-plan-overview-table .cash-toss-sales{min-width:152px}
+.cash-worksheet-dialog-body .cash-toss-sales{font-size:12px}
+.cash-worksheet-dialog-body .cash-toss-sales strong{font-size:15px}
 .cash-worksheet-count{display:flex;align-items:center;justify-content:space-between;margin:0 0 5px;font-size:10px;line-height:1.4;color:var(--muted-foreground)}
 .cash-worksheet-rows{position:relative;height:clamp(180px,calc(100dvh - 600px),320px);overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;border:1px solid var(--worksheet-line);background:var(--card)}
 .cash-worksheet-table{width:100%;table-layout:fixed;border-collapse:separate;border-spacing:0;font-variant-numeric:tabular-nums}

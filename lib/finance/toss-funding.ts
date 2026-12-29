@@ -1,7 +1,70 @@
-import type {TossSettlementGroup} from '../toss/types';
+import type {TossSettlementGroup,TossSettlementResponse} from '../toss/types';
 import type {AccountFundingIncome} from './account-funding';
 import {isValidDateRange,parseFinanceDate,type DateRange} from './date-range';
+import {calendarMonthRange,shiftCalendarMonth} from './transaction-calendar';
 import type {CashPlan} from './cash-plan';
+
+export type TossMonthlySale={
+ month:string;
+ through:string|null;
+ amount:number|null;
+ status:'ready'|'archived'|'unlinked'|'loading'|'error'|'unsynced'|'future'|'unavailable'|'review';
+};
+
+/** Sales are informational. Start at the first of each selected month, even
+ * for mid-month plans. Payouts and bank matches never enter these totals. */
+export function tossMonthlySales(businessIds:readonly string[],response:TossSettlementResponse|null,range:DateRange,asOf:string,failed=false){
+ const result=new Map<string,TossMonthlySale[]>();
+ if(!isValidDateRange(range)||!parseFinanceDate(asOf))return result;
+ const syncedAt=Date.parse(response?.lastSyncedAt??'');
+ const syncedDay=Number.isFinite(syncedAt)?new Date(syncedAt+9*3600000).toISOString().slice(0,10):null;
+ const cutoff=[range.to,asOf,syncedDay??asOf].sort()[0];
+ const merchants=new Map(response?.merchants.map(m=>[m.merchantId,m]));
+ const linked=new Set(response?.merchants.map(m=>m.businessId));
+ const firstMonth=range.from.slice(0,7),lastMonth=range.to.slice(0,7);
+ const months:string[]=[];
+ for(let month=firstMonth;;month=shiftCalendarMonth(month,1)){
+  months.push(month);
+  if(month===lastMonth)break;
+ }
+ type Total={amount:number;latest:string;review:boolean};
+ const totals=new Map<string,Map<string,Total>>(businessIds.map(id=>[id,new Map()]));
+ const seen=new Set<string>();
+ for(const row of response?.settlements??[]){
+  const business=totals.get(row.business_id),merchant=merchants.get(row.merchant_id);
+  if(!business||merchant?.businessId!==row.business_id||merchant.accountId!==row.account_id)continue;
+  if(row.sold_date<firstMonth+'-01'||row.sold_date>cutoff)continue;
+  const key=JSON.stringify([row.merchant_id,row.transaction_key]);
+  if(seen.has(key))continue;
+  seen.add(key);
+  const month=row.sold_date.slice(0,7);
+  const total=business.get(month)??{amount:0,latest:'',review:false};
+  total.amount+=row.amount; // Signed approval or cancellation, before fees.
+  if(!Number.isSafeInteger(total.amount)||(row.amount>0&&row.pay_out_amount<0))total.review=true;
+  if(row.sold_date>total.latest)total.latest=row.sold_date;
+  business.set(month,total);
+ }
+ for(const [id,byMonth] of totals){
+  result.set(id,months.map((month):TossMonthlySale=>{
+   const missing=(status:TossMonthlySale['status']):TossMonthlySale=>({month,status,amount:null,through:null});
+   if(!response)return missing(failed?'error':'loading');
+   if(!response.configured||!linked.has(id))return missing('unlinked');
+   const {from,to}=calendarMonthRange(month);
+   if(from>asOf)return missing('future');
+   if(!syncedDay||from>syncedDay)return missing(failed?'error':'unsynced');
+   const total=byMonth.get(month);
+   if(total?.review)return missing('review');
+   // The last refresh window is payout-based. Older saved rows can still
+   // exist, but an empty archive does not establish zero sales.
+   const end=to<cutoff?to:cutoff;
+   const covered=response.range&&response.range.from<=from&&response.range.to>=end;
+   if(!total&&!covered)return missing('unavailable');
+   const through=end===syncedDay&&total?total.latest:end;
+   return {month,through,amount:total?.amount??0,status:covered&&!failed?'ready':'archived'};
+  }));
+ }
+ return result;
+}
 
 /** Only future, unreconciled provider receipts can change the cash projection. */
 export function tossFundingIncome(groups:TossSettlementGroup[],range:DateRange,asOf:string):AccountFundingIncome[]{

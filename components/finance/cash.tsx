@@ -9,7 +9,7 @@ import {Input} from '@/components/ui/input';
 import {Button} from '@/components/ui/button';
 import {Dialog,DialogClose,DialogContent,DialogDescription,DialogHeader,DialogTitle} from '@/components/ui/dialog';
 import {Panel,Picker,NoData,FinanceLink} from './common';
-import {CashPlanWorksheet} from './cash-plan-worksheet';
+import {CashPlanWorksheet,TossMonthlySales} from './cash-plan-worksheet';
 import {CashPlanSeriesSummary} from './cash-plan-series-summary';
 import {CashPlanSeriesBreakdownDialog} from './cash-plan-series-breakdown';
 import {CashAccountBalances} from './cash-account-balances';
@@ -17,7 +17,7 @@ import {ClobeCardBillsPanel} from './clobe-card-bills-panel';
 import {ClobeBalanceSyncButton} from './clobe-balance-sync-button';
 import {TossSettlementSyncButton,TossSettlementsPanel} from './toss-settlements-panel';
 import {useTossSettlements} from './use-toss-settlements';
-import {tossCalendarIncome,tossFundingIncome,tossCashForecastPlan} from '@/lib/finance/toss-funding';
+import {tossCalendarIncome,tossFundingIncome,tossCashForecastPlan,tossMonthlySales} from '@/lib/finance/toss-funding';
 import {CashPlanEditorDialog} from './cash-plan-editor';
 import {PaymentConfirmationDialog} from './payment-confirmation-dialog';
 import {CashPlanActualCategoryDialog,type CashPlanActualCategorySelection} from './cash-plan-actual-category-dialog';
@@ -169,6 +169,7 @@ export function CashView({data,asOf,biz,editState,focusDate='',refresh,onSaveFix
  const {privateText}=useFinancialVisibility();
  const {range,applyRange,saveError}=useCashPlanPeriod();
  const toss=useTossSettlements({data,asOf,refresh});
+ const monthlySales=useMemo(()=>tossMonthlySales(data.businesses.map(item=>item.id),toss.response,range,asOf,!!toss.error),[data.businesses,toss.response,toss.error,range,asOf]);
  const settlementIncome=useMemo(()=>tossFundingIncome(toss.groups,range,asOf),[toss.groups,range,asOf]);
  const calendarIncome=useMemo(()=>tossCalendarIncome(toss.groups,range,asOf).filter(item=>biz==='all'||item.businessId===biz),[toss.groups,range,asOf,biz]);
  const settlementIncomeByBusiness=useMemo(()=>{const result=new Map<string,number>();for(const item of settlementIncome)result.set(item.businessId,(result.get(item.businessId)??0)+item.amount);return result;},[settlementIncome]);
@@ -257,7 +258,7 @@ export function CashView({data,asOf,biz,editState,focusDate='',refresh,onSaveFix
    <div className="cash-plan-tools"><div className="cash-plan-sync-actions" role="group" aria-label="자금 자료 동기화"><span className="cash-plan-tool-label">자료 동기화</span><ClobeBalanceSyncButton refresh={refresh} accounts={data.accounts}/><TossSettlementSyncButton state={toss}/><ClobeCardBillsPanel data={data} asOf={asOf} biz={biz} state={editState} range={range}/></div><p className="cash-plan-overview-note">현재 잔액 − 남은 지출{basis==='estimated'?' · 추정 예산':' · 등록 일정'}</p></div>
    {saveError&&<p className="cash-plan-period-error" role="alert"><FinancialText value={saveError}/></p>}
    {basis==='registered'&&unconfirmed.length>0&&<p className="cash-plan-warning" role="status"><TriangleAlert size={16}/><span>지급 확인 필요 {unconfirmed.length}건 · <FinancialValue value={won(unconfirmed.reduce((sum,item)=>sum+item.amount,0))}/><small>지난 일정은 남은 지출에서 제외 · 확인 전 필요자금 미확정</small></span></p>}
-   {visible.length?planView==='worksheet'?<CashPlanWorksheet range={range} plans={visible} estimates={estimatesByBusiness} worksheetBusinesses={worksheetBusinesses} latestBalances={latestBalances} basis={basis} selectedBusiness={selectedPlan?.business.id||''} onOpenDetail={openBusinessDetail} onEditBusiness={openEditor} onConfirmPayment={openPaymentConfirmation} onEditActualCategory={openActualCategory} confirmingKey={confirmingKey} saving={editState.saving} settlementIncome={settlementIncomeByBusiness}/>:<div className="cash-plan-overview-scroll" tabIndex={0} role="region" aria-label="사업자별 자금 요약표"><table className="cash-plan-overview-table">
+   {visible.length?planView==='worksheet'?<CashPlanWorksheet range={range} monthlySales={monthlySales} plans={visible} estimates={estimatesByBusiness} worksheetBusinesses={worksheetBusinesses} latestBalances={latestBalances} basis={basis} selectedBusiness={selectedPlan?.business.id||''} onOpenDetail={openBusinessDetail} onEditBusiness={openEditor} onConfirmPayment={openPaymentConfirmation} onEditActualCategory={openActualCategory} confirmingKey={confirmingKey} saving={editState.saving} settlementIncome={settlementIncomeByBusiness}/>:<div className="cash-plan-overview-scroll" tabIndex={0} role="region" aria-label="사업자별 자금 요약표"><table className="cash-plan-overview-table">
     <caption className="sr-only">{basis==='estimated'?'반복 출금을 추정한':'등록된 예정 지출 기준'} 사업자별 잔액과 가용자금. 모든 금액은 원 단위입니다.</caption>
     <thead><tr><th scope="col">사업자</th><th scope="col">현재 기록 잔액<small>최신 거래·Clobe 수집 기준</small></th><th scope="col">{basis==='estimated'?'추정 지출':'예정 지출'}<small>{basis==='estimated'?'확정 청구액 아님':'등록 항목만 반영'}</small></th><th scope="col">지출 후 잔액</th><th scope="col">가용자금<small>유보액 제외</small></th><th scope="col"><span className="sr-only">상세</span></th></tr></thead>
     <tbody>{visible.map(item=>{
@@ -269,7 +270,7 @@ export function CashView({data,asOf,biz,editState,focusDate='',refresh,onSaveFix
      const noExpense=basis==='estimated'?(estimate?.dated.length??0)+(estimate?.undated.length??0)===0:item.scheduledExpenses.length+(item.undatedExpenses?.length??0)===0;
      const noExpenseLabel=basis==='estimated'?(estimate?.groups.length?'남은 추정 예산 없음':'반복 거래 없음'):item.registeredItemCount===0?'예정 항목 미등록':'남은 등록 지출 없음';
      return <tr key={item.business.id}>
-      <th scope="row"><button type="button" className="cash-plan-overview-company" aria-label={privateText(`${item.business.name} 잔액·지출 상세보기`)} aria-haspopup="dialog" aria-expanded={selectedPlan?.business.id===item.business.id} onClick={event=>openBusinessDetail(item.business.id,event)}><i style={{background:item.business.color}} aria-hidden="true"/>{item.business.name}</button><small>통장 {item.accounts.length}개{item.balance===null?' · 잔액 확인 필요':''}</small></th>
+      <th scope="row"><button type="button" className="cash-plan-overview-company" aria-label={privateText(`${item.business.name} 잔액·지출 상세보기`)} aria-haspopup="dialog" aria-expanded={selectedPlan?.business.id===item.business.id} onClick={event=>openBusinessDetail(item.business.id,event)}><i style={{background:item.business.color}} aria-hidden="true"/>{item.business.name}</button><TossMonthlySales sales={monthlySales.get(item.business.id)}/><small>통장 {item.accounts.length}개{item.balance===null?' · 잔액 확인 필요':''}</small></th>
       <td className={latest?.balance==null?'cash-plan-unknown':latest.balance<0?'negative':''}>{(latest?.accounts.length??0)>1?'합계 ':''}<FinancialValue value={money(latest?.balance??null)}/><small>{latestBalanceRecordLabel(latest)}</small><CashAccountBalances business={latest}/>{latest?.balance===null&&latest.accounts.some(account=>account.snapshot.balance!==null)&&<small>확인된 소계 <FinancialValue value={won(latest.knownBalance)}/></small>}</td>
       <td><span className="negative"><FinancialValue value={won(expenses)}/></span>{noExpense&&<small className="cash-plan-overview-missing" aria-label={privateText(`${noExpenseLabel}. 실제 지출이 없다는 뜻은 아닙니다.`)} title="실제 지출이 없다는 뜻은 아닙니다.">{noExpenseLabel}</small>}</td>
       <td className={after===null?'cash-plan-unknown':after<0?'negative':''}><FinancialValue value={money(after)}/></td>

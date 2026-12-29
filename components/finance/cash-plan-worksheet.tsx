@@ -10,6 +10,8 @@ import type {CashEstimateBusiness} from '@/lib/finance/cash-estimates';
 import type {CashPlanWorksheetActualOnlyRow,CashPlanWorksheetBusiness,CashPlanWorksheetRow} from '@/lib/finance/cash-plan-worksheet-model';
 import {latestBalanceRecordLabel,type LatestCashBusiness} from '@/lib/finance/latest-cash-balances';
 import type {DateRange} from '@/lib/finance/date-range';
+import {calendarMonthRange} from '@/lib/finance/transaction-calendar';
+import type {TossMonthlySale} from '@/lib/finance/toss-funding';
 
 type WorksheetProps={
  plans:CashPlanBusiness[];
@@ -25,11 +27,31 @@ type WorksheetProps={
  confirmingKey?:string;
  saving?:boolean;
  settlementIncome?:Map<string,number>;
+ monthlySales?:ReadonlyMap<string,readonly TossMonthlySale[]>;
  range?:DateRange;
 };
 const digits=(value:number)=>value.toLocaleString('ko-KR');
 const balanceText=(value:number|null)=>value===null?'확인 필요':digits(value);
 const paymentDateText=(date:string)=>`${Number(date.slice(5,7))}/${Number(date.slice(8))}`;
+
+const salesStatus:Record<TossMonthlySale['status'],string>={
+ ready:'자료 없음',archived:'자료 없음',unlinked:'미연동',loading:'조회 중',error:'조회 실패',
+ unsynced:'동기화 필요',future:'집계 전',unavailable:'자료 없음',review:'확인 필요',
+};
+export function TossMonthlySales({sales}:{sales?:readonly TossMonthlySale[]}){
+ if(!sales?.length)return null;
+ const showYear=sales.some(row=>row.month.slice(0,4)!==sales[0].month.slice(0,4));
+ return <dl className="cash-toss-sales" aria-label="토스 월별 누적매출" tabIndex={sales.length>3?0:undefined}>
+  {sales.map(({month,through,amount,status})=>{
+   const label=`${showYear?month.slice(0,4)+'년 ':''}${Number(month.slice(5))}월 토스 누적매출`;
+   const cutoff=through&&through<calendarMonthRange(month).to?through:null;
+   return <div key={month}>
+    <dt>{label}{cutoff&&<time dateTime={cutoff}>{Number(cutoff.slice(8))}일까지</time>}{status==='archived'&&<span>저장분</span>}</dt>
+    <dd>{amount===null?salesStatus[status]:<strong><FinancialValue value={`${digits(amount)}원`}/></strong>}</dd>
+   </div>;
+  })}
+ </dl>;
+}
 
 function WorksheetItemTitle({row,plannedAccount}:{row:CashPlanWorksheetRow;plannedAccount:string}){
  const {privateText}=useFinancialVisibility();
@@ -76,7 +98,7 @@ function ActualOnlyWorksheetRow({row,account,onEditCategory,saving}:{row:CashPla
  </tr>;
 }
 
-const BusinessWorksheet=memo(function BusinessWorksheet({plan,estimate,worksheet,latest,basis,selectedBusiness,onOpenDetail,onEditBusiness,onConfirmPayment,onEditActualCategory,confirmingKey,saving,settlementIncome=0,onEnlarge,enlarged=false}:{
+const BusinessWorksheet=memo(function BusinessWorksheet({plan,estimate,worksheet,latest,basis,selectedBusiness,onOpenDetail,onEditBusiness,onConfirmPayment,onEditActualCategory,confirmingKey,saving,settlementIncome=0,monthlySales,onEnlarge,enlarged=false}:{
  plan:CashPlanBusiness;estimate:CashEstimateBusiness|undefined;
  worksheet:CashPlanWorksheetBusiness|undefined;
  latest:LatestCashBusiness|undefined;
@@ -85,6 +107,7 @@ const BusinessWorksheet=memo(function BusinessWorksheet({plan,estimate,worksheet
  onConfirmPayment:WorksheetProps['onConfirmPayment'];confirmingKey:WorksheetProps['confirmingKey'];saving:WorksheetProps['saving'];
  onEditActualCategory:WorksheetProps['onEditActualCategory'];
  settlementIncome?:number;
+ monthlySales?:readonly TossMonthlySale[];
  onEnlarge?:(businessId:string,event:MouseEvent<HTMLButtonElement>)=>void;
  enlarged?:boolean;
 }){
@@ -129,6 +152,7 @@ const BusinessWorksheet=memo(function BusinessWorksheet({plan,estimate,worksheet
     >상세보기</Button>
    </div>
   </header>
+  <TossMonthlySales sales={monthlySales}/>
   <div className="cash-worksheet-count"><span>기간 전체 계획 · {rows.length}건{actualOnlyRows.length>0&&<> · 별도 실제 {actualOnlyRows.length}건</>}</span> <span>단위: 원</span></div>
   <div className="cash-worksheet-rows" role="region" aria-label={privateText(`${name} 지출 항목. 항목이 많으면 위아래로 이동할 수 있습니다.`)} tabIndex={0}>
    <table className="cash-worksheet-table">
@@ -176,7 +200,7 @@ const BusinessWorksheet=memo(function BusinessWorksheet({plan,estimate,worksheet
 export function CashPlanWorksheet({
  plans,estimates,worksheetBusinesses,latestBalances,basis,selectedBusiness,
  onOpenDetail,onEditBusiness,onConfirmPayment,onEditActualCategory,
- confirmingKey,saving,settlementIncome,range,
+ confirmingKey,saving,settlementIncome,monthlySales,range,
 }:WorksheetProps){
  const {privateText}=useFinancialVisibility();
  const [expandedBusinessId,setExpandedBusinessId]=useState('');
@@ -207,6 +231,7 @@ export function CashPlanWorksheet({
   confirmingKey={confirmingKey}
   saving={saving}
   settlementIncome={settlementIncome?.get(plan.business.id)??0}
+  monthlySales={monthlySales?.get(plan.business.id)}
   onEnlarge={openWorksheet}
   enlarged={enlarged}
  />;
@@ -214,6 +239,7 @@ export function CashPlanWorksheet({
   <div className="cash-worksheet-scroll" role="region" aria-label="사업자별 지출 계획표">
    <details className="cash-worksheet-legend">
     <summary>표 읽는 법</summary>
+    <p>토스 누적매출은 매출일 기준 매월 1일부터 취소를 반영한 수수료 차감 전 금액이며 잔액에 더하지 않습니다.</p>
     <p>실제 출금이 다르면 <del>추정액</del> 아래에 실제액을 표시합니다. 잔액은 남은 예산만 차감합니다.</p>
     <p>동기화한 은행 출금도 계획에 반영합니다. 비고의 ‘확인’으로 지급 여부를 직접 반영할 수 있습니다.</p>
    </details>
