@@ -372,6 +372,51 @@ test('확인된 매출 채널은 기준액의 부가세를 분리하고 실제 �
  });
 });
 
+const appSettlementNote='1월 앱 정산 2건 · Google 3,500원, Apple 3,300원 · 토스 외 매출. 수납월과 입금액 기준으로 가정산. 토스 매출과 포인트·캐시백·체크카드 환급 제외.';
+
+test('저장된 앱 정산 순액은 다시 조회해도 토스 외 매출에 한 번만 표시하고 배분액을 유지한다',()=>{
+ for(const gross of [true,false]){
+  const row=sourceRow({
+   revenue:gross?'1100':'1000',revenueBasis:gross?{kind:'gross-vat-inclusive',vatBps:1000}:undefined,
+   source:`입출금 대사 · 합성 자료\n토스 정산 | ${gross?'1,100':'1,000'}원\n비용 통신비 | 250원`,
+   adjustments:[
+    {id:'app',kind:'revenue',amount:6800,note:appSettlementNote},
+    {id:'fee',kind:'cost',amount:50,note:appSettlementNote},
+   ],
+  });
+  const book=freeze({businessName:'합성 사업장',version:1,periods:[period({rows:[row]})]});
+  const before=calculateIncentiveSettlement(book.periods[0]);
+  const saved=attachIncentiveBreakdowns(book,'synthetic',undefined);
+  const result=calculateIncentiveSettlement(saved.periods[0]);
+  const channels=calculateIncentiveRevenueAttribution(result.rows);
+  assert.equal(channels.toss?.decimal,'1000');
+  assert.equal(channels.nonToss?.decimal,'6800');
+  assert.equal(channels.unclassified,null);
+  assert.equal(result.totals.revenue?.decimal,'7800');
+  assert.equal(result.totals.eligibleCosts,300);
+  assert.deepEqual(result.totals,before.totals);
+  assert.deepEqual(result.people,before.people);
+  assert.deepEqual(result.rows[0].adjustments,row.adjustments);
+ }
+});
+
+test('명시된 채널을 앱 정산 메모보다 우선하고 모호한 입금은 미확인으로 남긴다',()=>{
+ const row=sourceRow({
+  breakdown:{revenue:[],cost:[],revenueBaseChannel:{channel:'toss',expectedSourceRevenue:'1000'},
+   revenueAdjustmentChannels:[{id:'mapped',channel:'toss'}]},
+  adjustments:[
+   {id:'mapped',kind:'revenue',amount:6800,note:appSettlementNote},
+   {id:'unclear',kind:'revenue',amount:30,note:'Google 입금 · 앱 정산 여부 확인 필요'},
+   {id:'pending',kind:'revenue',amount:12,note:'1월 앱 정산 2건 · 합성 · 토스 외 매출 확인 필요'},
+   {id:'clobe-bank:10000000-0000-4000-8000-000000000001:1',kind:'revenue',amount:6800,note:appSettlementNote},
+  ],
+ });
+ const channels=calculateIncentiveRevenueAttribution(calculateIncentiveSettlement(period({rows:[row]})).rows);
+ assert.equal(channels.toss?.decimal,'7800');
+ assert.equal(channels.nonToss,null);
+ assert.equal(channels.unclassified?.decimal,'6842');
+});
+
 test('원본 전체 채널은 보존된 기준액과 정확히 일치하고 세부행이 없을 때만 적용한다',()=>{
  const tagged=sourceRow({revenue:'99.512345',breakdown:{revenue:[],cost:[],
   revenueBaseChannel:{channel:'toss',expectedSourceRevenue:'99.512345'},

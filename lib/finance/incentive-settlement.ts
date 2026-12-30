@@ -317,6 +317,16 @@ export type IncentiveSettlementResult={
   status:IncentiveRow['status'];source:string;note:string;adjustments:IncentiveAdjustment[]}[];
 };
 
+// Older manual app settlements recorded their channel as a separate memo field.
+// Use the label only for display. The saved adjustment already carries the net amount.
+function appSettlementChannel(adjustment:IncentiveAdjustment):RevenueChannel|undefined{
+ if(adjustment.id.startsWith('clobe-bank:'))return;
+ const [title,detail,channel]=adjustment.note.split('·',3).map(field=>field.trim());
+ if(/^(?:[1-9]|1[0-2])월 앱 정산 [1-9]\d*건$/.test(title)&&detail&&/^토스 외 매출(?:\.|$)/.test(channel??'')){
+  return 'non-toss';
+ }
+}
+
 /** Evidence accounts for the saved net revenue. Unmatched balances can be signed. */
 export function calculateIncentiveRevenueAttribution(rows:IncentiveSettlementResult['rows']){
  const zero=fraction(ZERO);
@@ -350,7 +360,8 @@ export function calculateIncentiveRevenueAttribution(rows:IncentiveSettlementRes
   const classifiedAdjustments=new Map(row.breakdown?.revenueAdjustmentChannels?.map(item=>[item.id,item.channel]));
   for(const adjustment of row.adjustments){
    if(adjustment.kind!=='revenue')continue;
-   const channel=classifiedAdjustments.get(adjustment.id),value=fraction(BigInt(adjustment.amount));
+   const channel=classifiedAdjustments.get(adjustment.id)??appSettlementChannel(adjustment);
+   const value=fraction(BigInt(adjustment.amount));
    if(channel)addChannel(channel,value);
    else{unclassified=add(unclassified,value);hasUnclassified=true;}
   }
