@@ -3,7 +3,7 @@ import {buildLatestCashBalances} from '../finance/latest-cash-balances';
 import type {Dataset,Transaction} from '../finance/types';
 import type {TossMerchant,TossSettlement,TossSettlementGroup} from './types';
 
-const identity=(row:Transaction)=>[row.description,row.source_details?.basic,row.source_details?.detail,row.source_details?.counterparty,row.source_details?.record]
+export const isTossBankReceipt=(row:Transaction)=>[row.description,row.source_details?.basic,row.source_details?.detail,row.source_details?.counterparty,row.source_details?.record]
  .some(value=>typeof value==='string'&&/(?:토스페이먼|tosspayments)/iu.test(value.normalize('NFKC').replace(/[\s._()-]/g,'')));
 const money=(value:unknown):value is number=>typeof value==='number'&&Number.isSafeInteger(value);
 /** Settlement records are expectations, never another bank deposit. Group all
@@ -31,7 +31,7 @@ export function reconcileTossSettlements(data:Dataset,settlements:readonly TossS
  const snapshotDates=new Map(buildLatestCashBalances(data,asOf).businesses.flatMap(row=>row.accounts.map(item=>[item.account.id,item.snapshot.date??''] as const)));
  const deposits=new Map<string,Transaction[]>(),seenIds=new Map<string,Transaction>(),badIds=new Set<string>();
  for(const row of data.transactions){
-  if(row.direction!=='in'||row.txn_date>asOf||!parseFinanceDate(row.txn_date)||!money(row.amount)||row.amount<=0||!identity(row)||accounts.get(row.account_id)!==row.business_id)continue;
+  if(row.direction!=='in'||row.txn_date>asOf||!parseFinanceDate(row.txn_date)||!money(row.amount)||row.amount<=0||!isTossBankReceipt(row)||accounts.get(row.account_id)!==row.business_id)continue;
   const previous=seenIds.get(row.id);
   if(previous&&JSON.stringify([previous.account_id,previous.txn_date,previous.amount])!==JSON.stringify([row.account_id,row.txn_date,row.amount]))badIds.add(row.id);
   seenIds.set(row.id,row);

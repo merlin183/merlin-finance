@@ -1,14 +1,25 @@
 import type {TossSettlementGroup,TossSettlementResponse} from '../toss/types';
+import {isTossBankReceipt} from '../toss/reconcile';
 import type {AccountFundingIncome} from './account-funding';
+import {cashPlanInternalOrLoan} from './cash-estimates';
+import type {Category,Dataset,Transaction} from './types';
 import {isValidDateRange,parseFinanceDate,type DateRange} from './date-range';
 import {calendarMonthRange,shiftCalendarMonth} from './transaction-calendar';
 import type {CashPlan} from './cash-plan';
+
+type MonthlyBankSales={
+ nonToss:number|null;
+ tossPayout:number|null;
+ through:string|null;
+ status:'ready'|'future'|'unavailable'|'review';
+};
 
 export type TossMonthlySale={
  month:string;
  through:string|null;
  amount:number|null;
  status:'ready'|'archived'|'unlinked'|'loading'|'error'|'unsynced'|'future'|'unavailable'|'review';
+ bank?:MonthlyBankSales;
 };
 
 /** Sales are informational. Start at the first of each selected month, even
@@ -64,6 +75,78 @@ export function tossMonthlySales(businessIds:readonly string[],response:TossSett
   }));
  }
  return result;
+}
+
+// Bank descriptors can be full-width, punctuated or joined with a middle dot.
+// Only use the bank's fields, never a free-text memo or a suggested category.
+const receiptKey=(value:string)=>value.normalize('NFKC').replace(/[\s._()-]/g,'').toUpperCase();
+const appPayers=new Set(['KRGOOGLE','APPLEINC','DBSLAASF']);
+function priorMonthDateLabel(label:string,month:string){
+ const match=/^(\d{4})(\d{2})(\d{2})$/.exec(label);
+ if(!match)return false;
+ const date=`${match[1]}-${match[2]}-${match[3]}`;
+ return date.slice(0,7)<month&&!!parseFinanceDate(date);
+}
+function receiptChannel(row:Transaction,category:Category|undefined,matched:boolean){
+ if(row.is_internal||cashPlanInternalOrLoan(row,category))return;
+ const details=row.source_details;
+ const labels=[row.description,details?.basic,details?.detail,details?.counterparty,details?.record]
+  .flatMap(text=>text?text.split('·').map(receiptKey):[]).filter(Boolean);
+ const name=receiptKey(category?.name??'');
+ if([name,...labels].some(value=>/환급|캐시백|포인트|환불|체크(?:카드)?입금|카드취소|CASHBACK/.test(value)))return;
+ // Some legacy statement imports truncate the payer to ten characters.
+ // This is only a display exclusion; it cannot reconcile a projected payout.
+ if(matched||isTossBankReceipt(row)||labels.some(value=>/^TOSSPAYMEN(T)?$/.test(value)))return 'tossPayout';
+ if(labels.some(value=>appPayers.has(value))&&(!name||['매출','입금','현금입금','미매핑','미분류','지급수수료'].includes(name)))return 'nonToss';
+ if(name!=='매출')return;
+ // A bare prior-month date with no identifiable payer is not evidence of
+ // a sale in this month. Preserve its saved category and leave it out here.
+ if(labels.length&&labels.every(value=>priorMonthDateLabel(value,row.txn_date.slice(0,7))))return;
+ return 'nonToss';
+}
+
+/** The bank ledger and Toss have independent cutoffs. Group receipts only for
+ * display, without creating transactions or changing the balance forecast. */
+export function cashPlanMonthlySales(data:Dataset,response:TossSettlementResponse|null,groups:readonly TossSettlementGroup[],range:DateRange,asOf:string,failed=false){
+ const sales=tossMonthlySales(data.businesses.map(b=>b.id),response,range,asOf,failed);
+ if(!sales.size)return sales;
+ const from=range.from.slice(0,7)+'-01',end=range.to<asOf?range.to:asOf;
+ const owners=new Map(data.accounts.map(account=>[account.id,account.business_id]));
+ const categories=new Map(data.categories.map(category=>[category.id,category]));
+ const internal=new Set(data.links.map(link=>link.in_transaction_id));
+ const matched=new Set(groups.flatMap(group=>group.matchedTransactionIds));
+ type BankTotal={nonToss:number;tossPayout:number;review:boolean};
+ const totals=new Map<string,BankTotal>();
+ const seen=new Map<string,{total:BankTotal;account:string;date:string;amount:number;channel:string|undefined}>();
+ for(const row of data.transactions){
+  if(row.txn_date<from||row.txn_date>end||!parseFinanceDate(row.txn_date)||owners.get(row.account_id)!==row.business_id||!sales.has(row.business_id))continue;
+  const key=row.business_id+':'+row.txn_date.slice(0,7);
+  let total=totals.get(key);
+  if(!total){total={nonToss:0,tossPayout:0,review:false};totals.set(key,total);}
+  if(row.direction!=='in'||internal.has(row.id))continue;
+  const channel=receiptChannel(row,categories.get(row.category_id??''),matched.has(row.id));
+  const previous=seen.get(row.id);
+  if(previous){
+   if(previous.account!==row.account_id||previous.date!==row.txn_date||previous.amount!==row.amount||previous.channel!==channel){
+    previous.total.review=true;
+    total.review=true;
+   }
+   continue;
+  }
+  seen.set(row.id,{total,account:row.account_id,date:row.txn_date,amount:row.amount,channel});
+  if(!channel)continue;
+  if(!row.id||!Number.isSafeInteger(row.amount)||row.amount<=0||!Number.isSafeInteger(total[channel]+row.amount)){total.review=true;continue;}
+  total[channel]+=row.amount;
+ }
+ for(const [id,months] of sales){
+  for(const row of months){
+   const total=totals.get(id+':'+row.month),{from:start,to}=calendarMonthRange(row.month);
+   row.bank=total&&!total.review
+    ?{nonToss:total.nonToss,tossPayout:total.tossPayout,through:to<end?to:end,status:'ready'}
+    :{nonToss:null,tossPayout:null,through:null,status:start>asOf?'future':total?'review':'unavailable'};
+  }
+ }
+ return sales;
 }
 
 /** Only future, unreconciled provider receipts can change the cash projection. */

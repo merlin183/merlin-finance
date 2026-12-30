@@ -34,23 +34,29 @@ const digits=(value:number)=>value.toLocaleString('ko-KR');
 const balanceText=(value:number|null)=>value===null?'확인 필요':digits(value);
 const paymentDateText=(date:string)=>`${Number(date.slice(5,7))}/${Number(date.slice(8))}`;
 
-const salesStatus:Record<TossMonthlySale['status'],string>={
- ready:'자료 없음',archived:'자료 없음',unlinked:'미연동',loading:'조회 중',error:'조회 실패',
+const salesStatus:Record<Exclude<TossMonthlySale['status'],'unlinked'>,string>={
+ ready:'자료 없음',archived:'자료 없음',loading:'조회 중',error:'조회 실패',
  unsynced:'동기화 필요',future:'집계 전',unavailable:'자료 없음',review:'확인 필요',
 };
 export function TossMonthlySales({sales}:{sales?:readonly TossMonthlySale[]}){
- if(!sales?.length)return null;
- const showYear=sales.some(row=>row.month.slice(0,4)!==sales[0].month.slice(0,4));
- return <dl className="cash-toss-sales" aria-label="토스 월별 누적매출" tabIndex={sales.length>3?0:undefined}>
-  {sales.map(({month,through,amount,status})=>{
-   const label=`${showYear?month.slice(0,4)+'년 ':''}${Number(month.slice(5))}월 토스 누적매출`;
-   const cutoff=through&&through<calendarMonthRange(month).to?through:null;
-   return <div key={month}>
-    <dt>{label}{cutoff&&<time dateTime={cutoff}>{Number(cutoff.slice(8))}일까지</time>}{status==='archived'&&<span>저장분</span>}</dt>
-    <dd>{amount===null?salesStatus[status]:<strong><FinancialValue value={`${digits(amount)}원`}/></strong>}</dd>
+ const months=sales?.filter(row=>row.status!=='unlinked'||row.bank);
+ if(!months?.length)return null;
+ const showYear=months.some(row=>row.month.slice(0,4)!==months[0].month.slice(0,4));
+ return <div className="cash-toss-sales" role="group" aria-label="월별 매출과 정산 입금" tabIndex={months.length>2?0:undefined}>
+  {months.map(({month,through,amount,status,bank})=>{
+   const period=`${showYear?month.slice(0,4)+'년 ':''}${Number(month.slice(5))}월`;
+   const end=calendarMonthRange(month).to;
+   const line=(title:string,value:number|null,until:string|null,state:keyof typeof salesStatus)=><div>
+    <dt>{`${period} ${title}`}{until&&until<end&&<time dateTime={until}>{Number(until.slice(8))}일까지</time>}{state==='archived'&&<span>저장분</span>}</dt>
+    <dd>{value===null?salesStatus[state]:<strong><FinancialValue value={`${digits(value)}원`}/></strong>}</dd>
    </div>;
+   return <dl key={month}>
+    {status!=='unlinked'&&line('토스 누적매출',amount,through,status)}
+    {status==='unlinked'&&bank&&bank.tossPayout!==null&&bank.tossPayout>0&&line('토스 정산 입금',bank.tossPayout,bank.through,bank.status)}
+    {bank&&line('토스 외 매출',bank.nonToss,bank.through,bank.status)}
+   </dl>;
   })}
- </dl>;
+ </div>;
 }
 
 function WorksheetItemTitle({row,plannedAccount}:{row:CashPlanWorksheetRow;plannedAccount:string}){
@@ -239,7 +245,7 @@ export function CashPlanWorksheet({
   <div className="cash-worksheet-scroll" role="region" aria-label="사업자별 지출 계획표">
    <details className="cash-worksheet-legend">
     <summary>표 읽는 법</summary>
-    <p>토스 누적매출은 매출일 기준 매월 1일부터 취소를 반영한 수수료 차감 전 금액이며 잔액에 더하지 않습니다.</p>
+    <p>매월 1일부터 토스 누적매출은 매출일 기준으로 취소를 반영한 수수료 차감 전 금액입니다. 토스 외 매출과 토스 정산 입금은 통장 입금일 기준이며 잔액에 다시 더하지 않습니다.</p>
     <p>실제 출금이 다르면 <del>추정액</del> 아래에 실제액을 표시합니다. 잔액은 남은 예산만 차감합니다.</p>
     <p>동기화한 은행 출금도 계획에 반영합니다. 비고의 ‘확인’으로 지급 여부를 직접 반영할 수 있습니다.</p>
    </details>

@@ -17,7 +17,7 @@ import {ClobeCardBillsPanel} from './clobe-card-bills-panel';
 import {ClobeBalanceSyncButton} from './clobe-balance-sync-button';
 import {TossSettlementSyncButton,TossSettlementsPanel} from './toss-settlements-panel';
 import {useTossSettlements} from './use-toss-settlements';
-import {tossCalendarIncome,tossFundingIncome,tossCashForecastPlan,tossMonthlySales} from '@/lib/finance/toss-funding';
+import {tossCalendarIncome,tossFundingIncome,tossCashForecastPlan,cashPlanMonthlySales} from '@/lib/finance/toss-funding';
 import {CashPlanEditorDialog} from './cash-plan-editor';
 import {PaymentConfirmationDialog} from './payment-confirmation-dialog';
 import {CashPlanActualCategoryDialog,type CashPlanActualCategorySelection} from './cash-plan-actual-category-dialog';
@@ -169,7 +169,7 @@ export function CashView({data,asOf,biz,editState,focusDate='',refresh,onSaveFix
  const {privateText}=useFinancialVisibility();
  const {range,applyRange,saveError}=useCashPlanPeriod();
  const toss=useTossSettlements({data,asOf,refresh});
- const monthlySales=useMemo(()=>tossMonthlySales(data.businesses.map(item=>item.id),toss.response,range,asOf,!!toss.error),[data.businesses,toss.response,toss.error,range,asOf]);
+ const monthlySales=useMemo(()=>cashPlanMonthlySales(data,toss.response,toss.groups,range,asOf,!!toss.error),[data,toss.response,toss.groups,toss.error,range,asOf]);
  const settlementIncome=useMemo(()=>tossFundingIncome(toss.groups,range,asOf),[toss.groups,range,asOf]);
  const calendarIncome=useMemo(()=>tossCalendarIncome(toss.groups,range,asOf).filter(item=>biz==='all'||item.businessId===biz),[toss.groups,range,asOf,biz]);
  const settlementIncomeByBusiness=useMemo(()=>{const result=new Map<string,number>();for(const item of settlementIncome)result.set(item.businessId,(result.get(item.businessId)??0)+item.amount);return result;},[settlementIncome]);

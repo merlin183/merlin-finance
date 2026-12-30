@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
-import {tossFundingIncome,tossCashForecastPlan,tossMonthlySales} from '../lib/finance/toss-funding';
+import {cashPlanMonthlySales,tossFundingIncome,tossCashForecastPlan,tossMonthlySales} from '../lib/finance/toss-funding';
 import {buildAccountFunding,type AccountFundingIncome} from '../lib/finance/account-funding';
 import {buildFundingTimeline} from '../lib/finance/funding-timeline';
 import {buildFundingReport} from '../lib/finance/funding-report';
@@ -10,7 +10,7 @@ import {buildCashPlan,buildCurrentCashForecast} from '../lib/finance/cash-plan';
 import {CashPlanWorksheet,TossMonthlySales} from '../components/finance/cash-plan-worksheet';
 import {FinancialVisibilityProvider} from '../components/finance/financial-visibility';
 import {buildLatestCashBalances} from '../lib/finance/latest-cash-balances';
-import {emptyDataset,type Dataset} from '../lib/finance/types';
+import {emptyDataset,type Dataset,type Transaction} from '../lib/finance/types';
 import type {TossSettlement,TossSettlementGroup,TossSettlementResponse} from '../lib/toss/types';
 
 const asOf='2027-03-31',range={from:'2027-04-01',to:'2027-04-30'};
@@ -62,6 +62,87 @@ test('이전 저장분·조회 실패·미동기화·부호 이상을 0원으로
  assert.deepEqual(old.get('business')!.map(row=>[row.amount,row.status]),[[null,'unavailable'],[null,'unavailable'],[200,'archived']]);
  const html=renderToStaticMarkup(createElement(TossMonthlySales,{sales:old.get('business')}));
  assert.match(html,/2026년 12월 토스 누적매출.*자료 없음.*2027년 2월 토스 누적매출.*저장분.*200원/);
+});
+
+const deposit=(id:string,amount:number,fields:Partial<Transaction>={}):Transaction=>({
+ id,amount,business_id:'business',account_id:'account',txn_date:'2027-04-01',direction:'in',description:'합성 매출',
+ category_id:'매출',raw_gwamok:'',is_internal:false,upload_id:null,balance:null,tax_invoice:false,
+ dedup_hash:id,manually_classified:false,...fields,
+});
+const withDeposits=(...transactions:Transaction[]):Dataset=>({
+ ...data,transactions,
+ categories:['매출','지급수수료','대여금','이자수익'].map(name=>({id:name,name,group_name:'합성',is_operating:true,is_internal:false})),
+});
+
+test('토스 외 매출은 월초부터 앱 정산과 매출 입금을 한 번씩만 세고 토스 동기화일 이후 입금도 포함한다',()=>{
+ const apple=deposit('apple',400,{description:'APPLEINC.'});
+ const input=withDeposits(
+  apple,{...apple},deposit('same-day',400),
+  deposit('google',800,{category_id:'지급수수료',source_details:{detail:'KR-GOOGLE'},txn_date:'2027-04-19'}),
+  deposit('app',600,{category_id:null,source_details:{detail:'DBSLAASF'}}),
+  deposit('previous',100,{txn_date:'2027-03-31'}),deposit('future',200,{txn_date:'2027-04-21'}),
+  deposit('toss',500,{description:'토스페이먼츠주식회사'}),deposit('short',700,{description:'tosspaymen'}),
+  deposit('matched',300),deposit('out',100,{direction:'out',description:'KR-GOOGLE'}),
+ );
+ const groups=[{...group('paid','2027-04-01','received'),matchedTransactionIds:['matched']}];
+ const period={from:'2027-04-12',to:'2027-04-30'};
+ const rows=cashPlanMonthlySales(input,ledger,groups,period,'2027-04-20').get('business')!;
+ assert.equal(rows[0].amount,1300);
+ assert.equal(rows[0].bank?.nonToss,2200);
+ assert.equal(cashPlanMonthlySales(input,ledger,groups,{...period,to:'2027-04-18'},'2027-04-20').get('business')![0].bank?.nonToss,1400);
+ const html=renderToStaticMarkup(createElement(TossMonthlySales,{sales:rows}));
+ assert.match(html,/토스 누적매출.*1,300원/);
+ assert.match(html,/토스 외 매출.*2,200원/);
+ assert.doesNotMatch(html,/토스 정산 입금/);
+ const failed=cashPlanMonthlySales(input,null,groups,period,'2027-04-20',true).get('business')![0];
+ assert.equal(failed.status,'error');
+ assert.equal(failed.bank?.nonToss,2200);
+});
+
+test('반환·이체·다른 사업자 계좌는 토스 외 매출에서 제외하고 매출 없음과 원장 없음·미래를 구분한다',()=>{
+ const input=withDeposits(
+  deposit('check',30,{description:'체크입금'}),deposit('points',60,{description:'포인트 환급'}),
+  deposit('back',100,{description:'카드 캐시백'}),deposit('internal',50,{is_internal:true}),
+  deposit('loan',90,{category_id:'대여금',description:'APPLEINC'}),deposit('linked',40),
+  deposit('wrong',110,{account_id:'wrong-account'}),deposit('fee',80,{category_id:'지급수수료',description:'기타 GOOGLE'}),
+  deposit('interest',10,{category_id:'이자수익'}),
+ );
+ input.links=[{id:'link',in_transaction_id:'linked',out_transaction_id:'internal-out'}];
+ const rows=cashPlanMonthlySales(input,ledger,[],{from:'2027-03-30',to:'2027-05-01'},'2027-04-20').get('business')!;
+ assert.deepEqual(rows.map(row=>[row.bank?.status,row.bank?.nonToss]),[['unavailable',null],['ready',0],['future',null]]);
+});
+
+test('전각 앱 정산 적요는 식별하고 이전 달 날짜만 있는 입금은 제외하며 같은 ID의 다른 금액은 검토로 남긴다',()=>{
+ const bank=(...rows:Transaction[])=>cashPlanMonthlySales(withDeposits(...rows),ledger,[],range,'2027-04-20').get('business')![0].bank!;
+ const apple=deposit('store',490,{category_id:'지급수수료',source_details:{detail:'ＡＰＰＬＥ　ＩＮＣ'}});
+ assert.equal(bank(apple,deposit('prior-date',230,{description:'20270330'})).nonToss,490);
+ const conflict=bank(apple,{...apple,amount:590});
+ assert.equal(conflict.status,'review');
+ assert.equal(conflict.nonToss,null);
+});
+
+test('상점 없는 사업자는 실제 토스 정산 입금만 별도로 표시하고 토스 외 매출과 함께 마스킹한다',()=>{
+ const offline={business_id:'offline',account_id:'offline-account'};
+ const input=withDeposits(
+  deposit('year-end',4321,{...offline,txn_date:'2026-12-01'}),
+  deposit('received',5678,{...offline,txn_date:'2026-12-28',source_details:{detail:'토스페이먼츠'}}),
+  deposit('new-year',34,{...offline,txn_date:'2027-01-01'}),
+  deposit('other-owner',2000,{account_id:offline.account_id,txn_date:'2026-12-02'}),
+ );
+ input.businesses=[...data.businesses,{...data.businesses[0],id:'offline',name:'별도 사업자'}];
+ input.accounts=[...data.accounts,{...data.accounts[0],id:offline.account_id,business_id:offline.business_id}];
+ const rows=cashPlanMonthlySales(input,ledger,[],{from:'2026-12-25',to:'2027-01-02'},'2027-01-02').get('offline')!;
+ assert.deepEqual(rows.map(row=>[row.month,row.bank?.nonToss]),[['2026-12',4321],['2027-01',34]]);
+ assert.equal(rows[0].bank?.tossPayout,5678);
+ const component=createElement(TossMonthlySales,{sales:rows});
+ const html=renderToStaticMarkup(component);
+ assert.doesNotMatch(html,/미연동|토스 누적매출/);
+ assert.match(html,/토스 정산 입금.*5,678원/);
+ assert.match(html,/토스 외 매출.*4,321원/);
+ assert.doesNotMatch(renderToStaticMarkup(createElement(TossMonthlySales,{sales:[rows[1]]})),/토스 정산 입금|미연동/);
+ const hidden=renderToStaticMarkup(createElement(FinancialVisibilityProvider,null,component));
+ assert.match(hidden,/금액 숨김/);
+ assert.doesNotMatch(hidden,/4,?321|5,?678|34원/);
 });
 
 test('정산은 미래 미입금만 계획에 반영하고 과거·입금완료·조회범위 밖·중복 ID는 제외한다',()=>{
